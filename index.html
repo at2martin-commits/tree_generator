@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tree Generator</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --panel: #1c211e; --line: #343c37; --text: #e9eee9; --soft: #a3afa6; --leaf: #8ccf62; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; height: 100dvh; display: flex; background: var(--panel); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+  #panel { width: 300px; flex: none; overflow-y: auto; padding: 16px; border-right: 1px solid var(--line); }
+  h1 { margin: 0 0 14px; font-size: 18px; }
+  .row { display: flex; gap: 8px; align-items: end; margin-bottom: 14px; }
+  .row label { flex: 1; margin: 0; }
+  label, .setting { display: block; margin: 10px 0; }
+  label span, .setting span { display: flex; justify-content: space-between; margin-bottom: 4px; }
+  /* A range slider: two plain sliders on top of each other, one grip apart, so their handles sit side by side and never
+     overlap. They only show the values and work with the keyboard: dragHandles() does the dragging. */
+  .range { --grip: 14px; --tall: 20px; position: relative; height: 28px; cursor: ew-resize; user-select: none; touch-action: pan-y; }
+  .range::before, .range::after, .range i { content: ''; position: absolute; top: calc(50% - 3px); height: 6px; border-radius: 3px; }
+  .range::before { left: 0; right: 0; background: var(--line); }
+  .range::after { left: calc(var(--grip) + var(--low) * (100% - 2 * var(--grip))); width: calc((var(--high) - var(--low)) * (100% - 2 * var(--grip))); background: var(--leaf); }
+  .range i { z-index: 1; left: calc(var(--grip) + var(--at) * (100% - 2 * var(--grip)) - 1px); top: calc(50% - 7px); width: 2px; height: 14px; background: var(--text); }
+  .range input { position: absolute; width: calc(100% - var(--grip)); height: 100%; margin: 0; background: none; appearance: none; pointer-events: none; }
+  .range input:last-of-type { left: var(--grip); }
+  .range input::-webkit-slider-thumb { appearance: none; box-sizing: border-box; width: var(--grip); height: var(--tall); border: 1px solid var(--panel); border-radius: 10px 3px 3px 10px; background: var(--leaf); }
+  .range input::-moz-range-thumb { box-sizing: border-box; width: var(--grip); height: var(--tall); border: 1px solid var(--panel); border-radius: 10px 3px 3px 10px; background: var(--leaf); }
+  .range input:last-of-type::-webkit-slider-thumb { border-radius: 3px 10px 10px 3px; }
+  .range input:last-of-type::-moz-range-thumb { border-radius: 3px 10px 10px 3px; }
+  .range input:focus-visible { outline: none; }
+  .range input:focus-visible::-webkit-slider-thumb { background: var(--text); }
+  .range input:focus-visible::-moz-range-thumb { background: var(--text); }
+  output { color: var(--soft); font-variant-numeric: tabular-nums; }
+  input, select { width: 100%; accent-color: var(--leaf); }
+  input[type=number], select, button { height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: #272e2a; color: inherit; font: inherit; }
+  input[type=color] { height: 34px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: #272e2a; }
+  button { cursor: pointer; white-space: nowrap; }
+  button:hover { border-color: var(--leaf); }
+  #random { background: var(--leaf); border-color: var(--leaf); color: #12200b; font-weight: 600; }
+  :focus-visible { outline: 2px solid var(--leaf); outline-offset: 2px; }
+  details { border-top: 1px solid var(--line); padding: 10px 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  #view { position: relative; flex: 1; min-width: 0; min-height: 0; }
+  canvas { position: absolute; inset: 0; }
+  #info { position: absolute; left: 14px; bottom: 12px; margin: 0; padding: 4px 10px; border-radius: 6px; background: #1c211ecc; font-variant-numeric: tabular-nums; pointer-events: none; }
+  #get, #export { width: 100%; margin-bottom: 14px; }
+  dialog { width: min(760px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: inherit; }
+  dialog::backdrop { background: #0009; }
+  h2 { margin: 0; font-size: 18px; }
+  dialog p { margin: 10px 0; color: var(--soft); }
+  dialog .row { margin: 12px 0 0; align-items: center; }
+  textarea { display: block; width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: #131714; color: inherit; font: inherit; resize: none; }
+  #text { height: 45vh; font: 12px/1.5 Consolas, monospace; white-space: pre; }
+  #ask { margin-bottom: 14px; }
+  #ask button { width: 100%; }
+  #heard { margin: 10px 0; white-space: pre-line; }
+  #heard:empty { display: none; }
+  #hint { margin: 0 0 14px; color: var(--soft); }
+  small { display: block; margin-top: 4px; color: var(--soft); font-size: 13px; }
+  [hidden] { display: none !important; }
+  #ask details { margin-top: 10px; padding-bottom: 0; }
+  #ask details p { margin: 8px 0 0; color: var(--soft); }
+  #said { flex: 1; color: var(--leaf); }
+  @media (max-width: 700px) {
+    body { flex-direction: column-reverse; }
+    #panel { width: auto; height: 50%; border: 0; border-top: 1px solid var(--line); }
+  }
+  @media (pointer: coarse) { /* touch screens: bigger controls, and 16px text so iPhones don't zoom in on a box you tap */
+    input[type=number], input[type=color], select, button { height: 44px; font-size: 16px; }
+    #prompt { font-size: 16px; }
+    .range { --grip: 26px; --tall: 34px; height: 44px; }
+    summary { padding: 10px 0; }
+  }
+</style>
+</head>
+<body>
+<div id="panel">
+  <h1>Tree Generator</h1>
+  <form id="ask">
+    <label><span>Describe your tree</span><textarea id="prompt" rows="2" enterkeyhint="go" placeholder="smooth straight trunk, purple leaves"></textarea></label>
+    <button>Apply</button>
+    <p id="heard" role="status"></p>
+    <details>
+      <summary>Words you can use</summary>
+      <p><b>Size:</b> tall, short, wide, narrow, big, small, huge, tiny.</p>
+      <p><b>Trunk and bark:</b> thick, thin, straight, leaning, twisted, smooth, rough.</p>
+      <p><b>Branches and roots:</b> many branches, few branches, big roots, small roots, no roots.</p>
+      <p><b>Style:</b> voxel or low-poly.</p>
+      <p><b>Growth:</b> seedling, sapling, young, full-grown, old, older, younger or age 30%. Dead, fallen log, stump, dead stump or alive.</p>
+      <p><b>Leaves:</b> round, pointed, long, heart or maple leaves. Big, small, thick, thin, full or sparse leaves.</p>
+      <p><b>Crown:</b> round, pointed or flat crown, wide top.</p>
+      <p><b>Colours:</b> red, purple, gold, white and more, or a code like #8a4fc4. Add dark, light or bright.</p>
+      <p><b>How much:</b> slightly, very, more, less, taller, darker, or numbers such as 10 m tall, 12 branches or 50% twist.</p>
+      <p><b>Ranges:</b> roots between 0% and 20%, lean 0-10, 6 to 10 m tall, or height min 6 max 10.</p>
+      <p>Only what you mention changes. Put a comma between ideas.</p>
+    </details>
+  </form>
+  <form id="controls">
+    <div class="row">
+      <label><span>Seed</span><input id="seed" type="number" min="0" max="999999" step="1" value="1"></label>
+      <button id="random" type="button">New tree</button>
+      <button type="reset">Reset</button>
+    </div>
+    <button id="get" type="button">Get code for a game</button>
+    <button id="export" type="button">Export GLB</button>
+    <p id="hint">Drag a handle's left half for the min and its right half for the max. Each seed picks a value between them, shown by the white line. In voxel style, the leaf settings change whole clumps, because blocks are too big for single leaves.</p>
+  </form>
+</div>
+<div id="view"><p id="info"></p></div>
+
+<dialog id="code" aria-labelledby="code-title">
+  <h2 id="code-title">Code for a game</h2>
+  <p>Your current settings are built in, and your game chooses the seed. The first lines explain how to use it.</p>
+  <label><span>Game made with</span><select id="engine">
+    <option value="gd">Godot</option>
+    <option value="js">JavaScript (browser games)</option>
+  </select></label>
+  <textarea id="text" readonly spellcheck="false" aria-label="Code"></textarea>
+  <form class="row" method="dialog">
+    <button id="copy" type="button">Copy</button>
+    <button id="save" type="button">Save file</button>
+    <output id="said"></output>
+    <button>Close</button>
+  </form>
+</dialog>
+
+<script type="importmap">{ "imports": { "three": "./vendor/three/three.module.js" } }</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from './vendor/three/OrbitControls.js';
+import { GLTFExporter } from './vendor/three/exporters/GLTFExporter.js';
+import { SETTINGS, rangeText } from './settings.js';
+import { pickTree, makeMesh } from './tree.js';
+import { readPrompt } from './prompt.js';
+
+const $ = id => document.getElementById(id), view = $('view');
+
+// ---- the controls, made from the settings list in settings.js
+const fields = {}; // setting name -> { get, set, show }: a number's value is [lowest, highest], and show() gets what the seed picked
+const styleOnly = []; // the groups that only one style uses
+for (const [group, settings] of Object.entries(SETTINGS)) {
+  const box = $('controls').appendChild(document.createElement('details'));
+  box.open = true;
+  box.appendChild(document.createElement('summary')).textContent = group;
+  const { only } = Object.values(settings)[0];
+  if (only) styleOnly.push({ box, only });
+  for (const [key, s] of Object.entries(settings)) {
+    const isNumber = typeof s.value === 'number';
+    const row = box.appendChild(document.createElement(isNumber ? 'div' : 'label')), top = row.appendChild(document.createElement('span'));
+    row.className = 'setting';
+    top.append(s.label);
+    if (isNumber) {
+      fields[key] = rangeField(s, row, top.appendChild(document.createElement('output')));
+      if (s.note) row.appendChild(document.createElement('small')).textContent = s.note;
+      continue;
+    }
+    const input = row.appendChild(document.createElement(s.options ? 'select' : 'input'));
+    if (s.options) {
+      for (const name of s.options) input.add(new Option(name[0].toUpperCase() + name.slice(1), name, name === s.value));
+    } else {
+      input.type = 'color';
+      input.setAttribute('value', s.value); // the attribute, so Reset comes back to it
+    }
+    fields[key] = { get: () => input.value, set: value => { input.value = value; }, show: () => {} };
+  }
+}
+
+function rangeField(s, row, out) {
+  const range = row.appendChild(document.createElement('div')), picked = document.createElement('i');
+  range.className = 'range';
+  const [low, high] = ['min', 'max'].map(end => {
+    const input = range.appendChild(document.createElement('input'));
+    Object.assign(input, { type: 'range', min: s.min, max: s.max, step: s.step, ariaLabel: `${s.label} ${end}` });
+    input.setAttribute('value', s.value);
+    return input;
+  });
+  range.append(picked);
+  low.addEventListener('input', () => { if (+low.value > +high.value) high.value = low.value; }); // each handle pushes the other along
+  high.addEventListener('input', () => { if (+high.value < +low.value) low.value = high.value; });
+  dragHandles(range, low, high);
+  const get = () => [+low.value, +high.value];
+  return {
+    get,
+    set: ends => { [low.value, high.value] = ends; },
+    show: value => {
+      const ends = get();
+      out.textContent = rangeText(ends, s.unit);
+      [...ends, value].forEach((n, i) => range.style.setProperty(['--low', '--high', '--at'][i], (n - s.min) / (s.max - s.min)));
+      picked.hidden = ends[0] === ends[1];
+    },
+  };
+}
+
+// Moves a handle only if you start on it and then drag sideways. Otherwise scrolling on a phone would move the sliders:
+// a plain slider's handle jumps to wherever your finger lands on its bar, even when you're only scrolling past.
+function dragHandles(range, low, high) {
+  let drag = null;
+  range.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    const { left, width } = range.getBoundingClientRect(), grip = parseFloat(getComputedStyle(range).getPropertyValue('--grip'));
+    const room = width - 2 * grip, x = e.clientX - left, span = low.max - low.min;
+    const inner = input => grip + (input.value - low.min) / span * room; // where the handle touches the other one's side
+    const input = x >= inner(low) - grip && x < inner(low) ? low : x >= inner(high) && x <= inner(high) + grip ? high : null;
+    drag = input && { input, x: e.clientX, y: e.clientY, value: +input.value, scale: span / room, moving: e.pointerType === 'mouse' };
+    if (drag) range.setPointerCapture(e.pointerId);
+  });
+  range.addEventListener('pointermove', e => {
+    if (!drag) return;
+    if (!drag.moving) {
+      const dx = Math.abs(e.clientX - drag.x), dy = Math.abs(e.clientY - drag.y);
+      if (Math.max(dx, dy) < 8) return;
+      if (dx < 2 * dy) { drag = null; return; } // up, down or slanted, so it's a scroll
+      Object.assign(drag, { moving: true, x: e.clientX }); // carry on from here, so the handle doesn't jump
+    }
+    if (e.pointerType === 'mouse') drag.input.focus({ preventScroll: true }); // so the arrow keys can fine-tune it
+    drag.input.value = drag.value + (e.clientX - drag.x) * drag.scale;
+    drag.input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  for (const type of ['pointerup', 'pointercancel']) range.addEventListener(type, () => { drag = null; });
+}
+
+// ---- the 3D view
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+view.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#bcd6e6');
+scene.add(new THREE.HemisphereLight('#e6f2ff', '#8d8f70', 2.5));
+const sun = new THREE.DirectionalLight('#fff1d6', 2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.normalBias = 0.04;
+scene.add(sun, sun.target);
+const ground = new THREE.Mesh(new THREE.CircleGeometry(14, 64).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: '#a3b078' }));
+ground.receiveShadow = true;
+const grid = new THREE.GridHelper(18, 18, '#75834f', '#8d9a64'); // 1 m squares
+grid.position.y = 0.01;
+scene.add(ground, grid);
+const treeMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ vertexColors: true }));
+treeMesh.castShadow = treeMesh.receiveShadow = true;
+scene.add(treeMesh);
+
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 200);
+camera.position.set(0.55, 0.22, 1); // only the direction matters: build() sets the distance
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enablePan = false; // so the view always turns around the tree
+controls.maxPolarAngle = Math.PI / 2 - 0.02;
+controls.maxDistance = 90;
+
+const draw = () => renderer.render(scene, camera);
+controls.addEventListener('change', draw);
+
+let fitted = 0; // how far away the camera has to be to fit the tree it last showed
+function fit() {
+  const { center, radius } = treeMesh.geometry.boundingSphere, tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const far = radius * 1.08 / Math.sin(Math.atan(tan * Math.min(1, camera.aspect)));
+  const away = camera.position.clone().sub(controls.target);
+  away.multiplyScalar(fitted ? far / fitted : far / away.length()); // keeps your angle and zoom
+  fitted = far;
+  controls.target.copy(center);
+  camera.position.copy(center).add(away);
+  controls.update();
+  draw();
+}
+
+// ---- building the tree
+const look = () => Object.fromEntries(Object.entries(fields).map(([key, f]) => [key, f.get()]));
+let waiting = 0, shown; // shown: the settings of the tree on screen
+function build() {
+  waiting = 0;
+  const o = shown = pickTree(look(), Math.floor(+$('seed').value));
+  for (const [key, f] of Object.entries(fields)) f.show(o[key]);
+  for (const { box, only } of styleOnly) box.hidden = only !== o.style;
+  const v = makeMesh(o), g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(v.positions, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(v.normals, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(v.colors, 3));
+  g.setIndex(v.index);
+  g.computeBoundingSphere();
+  treeMesh.geometry.dispose();
+  treeMesh.geometry = g;
+  const { center, radius } = g.boundingSphere, cam = sun.shadow.camera;
+  sun.target.position.copy(center);
+  sun.position.copy(center).add(new THREE.Vector3(-0.7, 1.2, 0.8).setLength(radius * 2));
+  Object.assign(cam, { left: -radius, right: radius, top: radius, bottom: -radius, near: 0.1, far: radius * 4 });
+  cam.updateProjectionMatrix();
+  const parts = o.style === 'voxel' ? `${v.blocks.toLocaleString()} blocks` : `${v.leaves.toLocaleString()} leaves`;
+  $('info').textContent = `${parts}, ${(v.index.length / 3).toLocaleString()} triangles. Grid squares are 1 m.`;
+  fit();
+}
+const rebuild = () => { waiting ||= requestAnimationFrame(build); }; // at most once per frame while a slider moves
+
+$('controls').addEventListener('input', rebuild);
+$('controls').addEventListener('reset', () => { $('heard').textContent = ''; rebuild(); }); // the values change just after this event, before the next frame
+$('controls').addEventListener('submit', e => e.preventDefault()); // Enter in the seed box must not reload the page
+$('random').addEventListener('click', () => { $('seed').value = Math.floor(Math.random() * 1000000); rebuild(); });
+
+// ---- the prompt box: sets the controls, then says what it changed and what it didn't understand
+$('ask').addEventListener('submit', e => {
+  e.preventDefault();
+  const { changes, fixed, later, unknown } = readPrompt($('prompt').value, look(), SETTINGS);
+  for (const [key, { value }] of Object.entries(changes)) fields[key].set(value);
+  rebuild();
+  const said = Object.values(changes).map(change => change.say);
+  $('heard').textContent = [
+    said.length ? `Set: ${said.join(', ')}.` : 'Nothing changed.',
+    fixed.length && `Read ${fixed.join(', ')}.`,
+    later.length && `Not ready yet: ${later.join(', ')}.`,
+    unknown.length && `Didn't understand: ${unknown.join(', ')}.`,
+  ].filter(Boolean).join('\n');
+});
+$('prompt').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return; // Shift+Enter still starts a new line
+  e.preventDefault();
+  $('ask').requestSubmit();
+});
+
+new ResizeObserver(() => {
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(view.clientWidth, view.clientHeight);
+  camera.aspect = view.clientWidth / view.clientHeight;
+  camera.updateProjectionMatrix();
+  if (fitted) fit(); else build();
+}).observe(view);
+
+// ---- downloads, which go to the device that's showing the page
+function download(data, name, type) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([data], { type }));
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+$('export').addEventListener('click', async () => {
+  // Godot shows colours stored on the mesh as plain white, so they go in a small picture instead. Each colour gets a
+  // 4x4 pixel square, so compressing the picture in 4x4 blocks can't mix them. There's room for 16: 7 bark, 9 leaf.
+  const { position, normal, color } = treeMesh.geometry.attributes, squares = new Map(), uv = [], rgb = new THREE.Color();
+  const picture = Object.assign(document.createElement('canvas'), { width: 64, height: 4 }), pen = picture.getContext('2d');
+  for (let i = 0; i < color.count; i++) {
+    const style = rgb.fromBufferAttribute(color, i).getStyle();
+    if (!squares.has(style)) {
+      pen.fillStyle = style;
+      pen.fillRect(squares.size * 4, 0, 4, 4);
+      squares.set(style, squares.size);
+    }
+    uv.push((squares.get(style) + 0.5) / 16, 0.5); // the middle of its square
+  }
+  const map = new THREE.CanvasTexture(picture);
+  Object.assign(map, { colorSpace: THREE.SRGBColorSpace, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, flipY: false });
+  const shape = new THREE.BufferGeometry().setIndex(treeMesh.geometry.index);
+  shape.setAttribute('position', position).setAttribute('normal', normal).setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  // .glb files use this kind of material. The exporter would make the page's simpler one look shiny.
+  const tree = new THREE.Mesh(shape, new THREE.MeshStandardMaterial({ name: 'tree', map, roughness: 1 }));
+  const kind = { alive: 'tree', dead: 'dead_tree', 'fallen log': 'log', stump: 'stump', 'dead stump': 'dead_stump' }[shown.state];
+  tree.name = `${kind}_seed_${shown.seed}${shown.age === 70 ? '' : `_age_${Math.round(shown.age)}`}`;
+  download(await new GLTFExporter().parseAsync(tree, { binary: true }), `${tree.name}.glb`, 'model/gltf-binary');
+});
+
+// ---- code for games: the whole generator, with the current settings on top. Loaded now, so it's the same version the
+// page is using and still works if the server stops.
+const [treeJs, treeGd] = await Promise.all(['tree.js', 'tree.gd'].map(async name => (await fetch(name)).text()));
+const CODE = {
+  js: settings => `// Trees made with the Tree Generator. In LOOK, [0, 20] is a min and a max: each seed picks its own value between
+// them. Use the same number twice to keep a setting fixed. The seed can be any whole number, and the same seed always
+// makes the same tree, so give every tree its own seed (1, 2, 3 and so on) if you don't want any repeats.
+// To grow or cut down a tree, use its seed again with changes: makeTree(seed, { age: 30 }) or makeTree(seed, { state: 'stump' }).
+// Age goes from 0 (seedling) to 70 (full-grown) to 100 (old). State is 'alive', 'dead', 'fallen log', 'stump' or 'dead stump'.
+// Metres, y up, trunk base at 0,0,0. A fallen log lies along x, with its middle over 0,0,0. To use it with three.js:
+//   import { makeTree } from './tree_look.js';
+//   const tree = makeTree(seed), shape = new THREE.BufferGeometry();
+//   shape.setAttribute('position', new THREE.Float32BufferAttribute(tree.positions, 3));
+//   shape.setAttribute('normal', new THREE.Float32BufferAttribute(tree.normals, 3));
+//   shape.setAttribute('color', new THREE.Float32BufferAttribute(tree.colors, 3));
+//   shape.setIndex(tree.index);
+//   scene.add(new THREE.Mesh(shape, new THREE.MeshLambertMaterial({ vertexColors: true })));
+export const LOOK = ${settings};
+
+export function makeTree(seed, changes = {}) {
+  return makeMesh({ ...pickTree(LOOK, seed), ...changes });
+}
+
+${treeJs}`,
+  gd: settings => `# Trees made with the Tree Generator. In LOOK, [0, 20] is a min and a max: each seed picks its own value between
+# them. Use the same number twice to keep a setting fixed. The seed can be any whole number, and the same seed always
+# makes the same tree, so give every tree its own seed (1, 2, 3 and so on) if you don't want any repeats.
+# Metres, y up, trunk base at 0,0,0. A fallen log lies along x, with its middle over 0,0,0. To use it:
+#   const TreeLook = preload("res://tree_look.gd")
+#   $MeshInstance3D.mesh = TreeLook.make_tree(my_seed)
+# To grow or cut down a tree, use its seed again with changes: make_tree(my_seed, {"age": 30}) or
+# make_tree(my_seed, {"state": "stump"}). Age goes from 0 (seedling) to 70 (full-grown) to 100 (old). State is "alive",
+# "dead", "fallen log", "stump" or "dead stump".
+# Each tree takes a moment to make. Make them while the game loads, or run tree_arrays(my_seed, LOOK) on another thread
+# and pass its result to arrays_to_mesh.
+const LOOK := ${settings}
+
+
+static func make_tree(tree_seed: int, changes := {}) -> ArrayMesh:
+	return arrays_to_mesh(tree_arrays(tree_seed, LOOK, changes))
+
+
+${treeGd}`,
+};
+const showCode = () => {
+  const settings = JSON.stringify(look(), null, '\t').replace(/\[\s+(\S+)\s+(\S+)\s+\]/g, '[$1 $2]'); // each range on one line
+  $('text').value = CODE[$('engine').value](settings);
+  $('text').scrollTop = 0;
+  $('said').textContent = '';
+};
+$('engine').addEventListener('change', showCode);
+$('get').addEventListener('click', () => { showCode(); $('code').showModal(); });
+$('copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('text').value);
+    $('said').textContent = 'Copied';
+  } catch { // phones only allow the older way to copy, because the network address isn't https
+    $('text').focus();
+    $('text').setSelectionRange(0, $('text').value.length); // select() doesn't work here on iPhones
+    $('said').textContent = document.execCommand('copy') ? 'Copied' : 'Selected, ready to copy';
+  }
+});
+$('save').addEventListener('click', () => download($('text').value, 'tree_look.' + $('engine').value));
+</script>
+</body>
+</html>
