@@ -1,7 +1,7 @@
 // Reads a description such as "smooth straight trunk, dark purple leaves" and works out which settings to change. It
 // isn't AI: it only knows the words listed here, and it reports the ones it doesn't know. Only the page needs this file.
 
-import { rangeText } from './settings.js';
+import { rangeText, typeLook } from './settings.js';
 
 const WORDS = new Map(); // word -> what it means
 const learn = (words, meaning) => words.split(' ').forEach(word => WORDS.set(word, meaning));
@@ -13,7 +13,7 @@ learn('bark wood', { part: 'bark' });
 learn('branch branches limb limbs twig twigs', { part: 'branches' });
 learn('crown canopy top', { part: 'crown' });
 learn('root roots', { part: 'roots' });
-learn('leaf leaves foliage', { part: 'leaves' });
+learn('leaf leaves foliage needle needles frond fronds', { part: 'leaves' });
 learn('block blocks voxels cube cubes', { part: 'blocks' });
 
 // Describing words: what they're about (kind) and whether they mean more (1) or less (-1) of it. Forms such as "taller"
@@ -48,7 +48,8 @@ learn('round rounded', { kind: 'shape', value: 'round' });
 learn('pointed pointy conical cone', { kind: 'shape', value: 'pointed' });
 learn('heart', { kind: 'shape', value: 'heart' });
 learn('star', { kind: 'shape', value: 'maple' });
-learn('maple', { kind: 'shape', value: 'maple', later: true }); // a leaf shape, but also a kind of tree
+for (const type of ['oak', 'birch', 'willow', 'pine', 'spruce', 'fir', 'palm']) learn(`${type} ${type}s`, { kind: 'type', value: type });
+learn('maple maples', { kind: 'shape', value: 'maple' }); // a leaf shape, or a type of tree if it isn't about leaves
 learn('voxel blocky', { kind: 'style', value: 'voxel' });
 learn('lowpoly', { kind: 'style', value: 'low-poly' });
 learn('young', { kind: 'age', way: -1 });
@@ -96,11 +97,11 @@ learn('it', { it: true }); // counts as a part here
 learn('a an the this that these those which its i me my you we is are be been was should would could can will do does has have having had ' +
   'make makes made give want wants need needs like please just some of on in at for from as by so all range ranging anywhere about around roughly while there then also think thing things please look looks looking ' +
   'color colors colour colours colored coloured shape shapes shaped style', {}); // words that don't change anything
-learn('oak pine palm birch willow spruce fir cedar cypress cherry bamboo baobab cactus', { later: true });
+learn('cedar cypress cherry bamboo baobab cactus', { later: true });
 
 // Which settings each kind of word changes for each part. A minus sign means it does the opposite.
 const EFFECTS = {
-  tree: { tall: 'height', wide: 'width', thick: 'thickness', big: 'height width thickness', full: 'fullness', rough: 'rough', lean: 'lean', twist: 'twist', straight: '-lean -twist', shape: 'crown', color: 'leaf', style: 'style', age: 'age', state: 'state' },
+  tree: { tall: 'height', wide: 'width', thick: 'thickness', big: 'height width thickness', full: 'fullness', rough: 'rough', lean: 'lean', twist: 'twist', straight: '-lean -twist', shape: 'crown', color: 'leaf', style: 'style', age: 'age', state: 'state', type: 'type' },
   trunk: { tall: 'bare', wide: 'thickness', thick: 'thickness', big: 'thickness', rough: 'rough', lean: 'lean', twist: 'twist', straight: '-lean -twist', color: 'bark' },
   bark: { rough: 'rough', color: 'bark' },
   branches: { tall: 'bare', many: 'branches', twist: 'twist', straight: '-twist', color: 'bark' },
@@ -111,8 +112,8 @@ const EFFECTS = {
 };
 const AMOUNT = { branches: 'branches', roots: 'roots', leaves: 'fullness', blocks: 'block' }; // for "12 branches" and "more roots"
 // The part a word is about when none is named. First, the words in CARRIES try the part that was named before them.
-const USUAL = { tall: 'tree', wide: 'tree', thick: 'trunk', big: 'tree', full: 'leaves', rough: 'bark', lean: 'trunk', twist: 'trunk', straight: 'trunk', shape: 'crown', color: 'leaves', style: 'tree', age: 'tree', state: 'tree' };
-const WHOLE_TREE = ['style', 'age', 'state']; // these are always about the whole tree
+const USUAL = { tall: 'tree', wide: 'tree', thick: 'trunk', big: 'tree', full: 'leaves', rough: 'bark', lean: 'trunk', twist: 'trunk', straight: 'trunk', shape: 'crown', color: 'leaves', style: 'tree', age: 'tree', state: 'tree', type: 'tree' };
+const WHOLE_TREE = ['style', 'age', 'state', 'type']; // these are always about the whole tree
 const CARRIES = ['thick', 'many', 'shape', 'color'];
 
 // What words set: very low, low, slightly low, slightly high, high, very high.
@@ -165,7 +166,7 @@ function closeTo(word) {
 }
 
 // `look` holds the current settings, with numbers as [lowest, highest]. Returns { changes: { setting: { value, say } },
-// fixed, later, unknown }: the new values and how to describe them, then lists of corrected spellings, things not ready
+// fixed, later, unknown }: the new values and how to describe them (or no `say`, if a tree type set them), then lists of corrected spellings, things not ready
 // yet and words it doesn't know.
 export function readPrompt(text, look, settings) {
   const all = Object.assign({}, ...Object.values(settings)), changes = {}, fixed = [], later = [], unknown = [];
@@ -180,6 +181,7 @@ export function readPrompt(text, look, settings) {
   const chunks = [];
   const tidy = text.toLowerCase().replace(/n['’]t\b/g, ' not').replace(/['’](s|m|d|ll|ve|re)\b/g, '').replace(/\ba (bit|little)\b/g, 'slightly').replace(/\ba lot (?=more|less|fewer|\w+er\b)/g, 'much ')
     .replace(/\b(wide|flat)[ -]top(ped)?\b/g, 'umbrella').replace(/\blow[ -]poly\b/g, 'lowpoly').replace(/\bfull(y)?[ -]grown\b/g, 'grown').replace(/\bdead (tree )?stump\b/g, 'deadstump')
+    .replace(/\b(white|silver|paper) (?=birch)|\bweeping (?=willow)/g, '') // names, not leaf colours
     .replace(/\bmin(?:imum)?\s+(?:of\s+)?(\d[\d.]*\s*(?:%|percent\b|c?m\b|met(?:re|er)s?\b|ft\b|feet\b)?)[\s,]*(?:and\s+)?max(?:imum)?\s+(?:of\s+)?(?=\d)/g, 'between $1 and ');
   for (const phrase of tidy.split(/[,;!?\n]+|\.(?!\d)/)) {
     let chunk = [], previous = {}, named = false, between = false;
@@ -209,6 +211,17 @@ export function readPrompt(text, look, settings) {
       previous = token;
     }
   }
+
+  // The tree type comes first, wherever it is in the text, so "tall oak" starts with an oak and then makes it taller.
+  let type;
+  for (const chunk of chunks) {
+    chunk.forEach((t, i) => {
+      if (t.value === 'maple' && t.word !== 'star' && !chunk.some(other => other.part === 'leaves')) Object.assign(t, { kind: 'type' });
+      const before = chunk.slice(0, i), start = before.findLastIndex(other => other.kind || other.part || other.unknown || other.later || other.number !== undefined) + 1;
+      if (t.kind === 'type' && !before.slice(start).some(other => other.not)) type = t.value;
+    });
+  }
+  if (type) for (const [key, value] of Object.entries(typeLook(type))) changes[key] = { value };
 
   let lastPart;
   for (const chunk of chunks) {
@@ -308,7 +321,8 @@ export function readPrompt(text, look, settings) {
         for (const effect of EFFECTS[part][kind].split(' ')) {
           const key = effect.replace('-', ''), way = (t.way || 1) * by * (effect === key ? 1 : -1);
           strength = k;
-          if (compare) nudge(key, way); else setNumber(key, LEVELS[key][way > 0 ? 3 + k : 2 - k]);
+          // "Tall" is 12 m, but pines are already about that tall, so a type's size changes from its usual one instead.
+          if (compare || (type && ['height', 'width', 'thickness'].includes(key))) nudge(key, way); else setNumber(key, LEVELS[key][way > 0 ? 3 + k : 2 - k]);
         }
       }
       clear();

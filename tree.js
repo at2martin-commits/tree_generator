@@ -18,6 +18,7 @@ const CLUMP_SHAPES = {
   long: [0, 1, 2, 0.5],
   heart: [0.3, 0.9, 1.7, 0.4],
   maple: [0.2, 1, 1, 1],
+  needles: [0.4, 1.3, 1.3, 0.9],
 };
 
 // Low-poly leaves: the [across, along] points down one side, from the stem at 0, 0 to the tip at 0, 1. The other side is
@@ -28,6 +29,26 @@ const LEAF_SHAPES = {
   long: [[0.14, 0.42]],
   heart: [[0.28, -0.14], [0.5, 0.2]],
   maple: [[0.46, 0.08], [0.26, 0.32], [0.6, 0.6], [0.2, 0.64]],
+  needles: [[0.1, 0.4]],
+};
+
+// These types of tree have their own shape. Other types only have their own slider settings, so they aren't listed. Their
+// new branches have leaves all the way along instead of a clump at the end: how far those leaves point outwards, along
+// the branch and down, how thick and how drooping they are in voxel trees, and how far apart they are in
+// low-poly ones (compared with the leaf size). Round ones have leaves on every side.
+const LEAFY = {
+  pine: { out: 0.8, along: 0.9, down: -0.15, flat: 0.5, droop: 0.05, every: 0.35 },
+  spruce: { out: 0.9, along: 0.7, down: 0.35, flat: 0.4, droop: 0.35, every: 0.45 },
+  fir: { out: 1, along: 0.6, down: 0.1, flat: 0.35, droop: 0.15, every: 0.45 },
+  willow: { out: 0.45, along: 1, down: 0.2, flat: 1, droop: 0, every: 0.28, round: true },
+  palm: { out: 1, along: 0.7, down: 0.55, flat: 0.3, droop: 0.6, every: 0.22 },
+};
+// How far the ends of their branches rise (or drop) for each metre outwards, the gap between layers of branches, and how
+// wide their leaves are compared with the branch's length.
+const CONIFERS = {
+  pine: { rise: 0.3, gap: 0.95, wide: 0.42 },
+  spruce: { rise: -0.4, gap: 0.7, wide: 0.36 },
+  fir: { rise: -0.05, gap: 0.65, wide: 0.38 },
 };
 
 const TAU = Math.PI * 2;
@@ -71,7 +92,8 @@ export function pickTree(look, seed) {
   return o;
 }
 
-// Returns the full-grown tree: { branches: [{ id, level, pts: [{ p, r }], on, at }], clumps: [{ p, r, on }], leafScale }.
+// Returns the full-grown tree: { branches: [{ id, level, pts: [{ p, r, w }], on, at }], clumps: [{ p, r, on }], leafScale }.
+// w is how far leaves reach from that point of a branch that has them all along it (see LEAFY).
 // It's where the wood and leaves go, with no blocks yet. A twig that grows from a branch is `on` that branch's id, `at`
 // one of its points. A clump is at the end of the branch it's `on`. Level 0 is the trunk and roots, 1 the main branches, 2 the smaller ones. Each branch draws its random
 // numbers by its own id, so adding one doesn't reshuffle the rest (a twig may just start from a new, nearer branch).
@@ -79,7 +101,9 @@ export function growTree(o) {
   const rnd = (id, k) => hash(o.seed, id, k, 0);
   const branches = [], clumps = [];
   const twist = o.twist / 100, spread = o.roots / 100;
-  const base = o.height * o.bare / 100, top = o.height * 0.9, half = o.width / 2, r0 = o.thickness / 2;
+  const conifer = CONIFERS[o.type], palm = o.type === 'palm', leafSize = o.leafSize / 50;
+  const half = o.width / 2, r0 = o.thickness / 2, top = palm ? Math.max(o.height * 0.6, o.height - half * 0.4) : o.height * (conifer ? 0.97 : 0.9); // palm leaves rise above the trunk
+  const base = o.height * o.bare / 100;
   const puff = 0.19 * Math.min(o.width, (o.height - base) * 1.2); // the biggest usual leaf clump
   const puffAt = u => puff * lerp(0.5, 1, CROWNS[o.crown](u)); // clumps are smaller where the crown is narrow
   const leanDir = rnd(1, 0) * TAU, coilDir = rnd(1, 1) * TAU;
@@ -90,7 +114,7 @@ export function growTree(o) {
     return [Math.cos(leanDir) * lean + Math.cos(a) * coil, t * top, Math.sin(leanDir) * lean + Math.sin(a) * coil];
   };
   const fork = base / top; // the trunk keeps its thickness up to the crown, then narrows
-  const trunkR = t => r0 * (t < fork ? 1 - 0.08 * t / fork : lerp(0.92, 0.25, (t - fork) / (1 - fork))) + r0 * 0.4 * spread * Math.exp(-t * top / r0);
+  const trunkR = t => r0 * (palm ? lerp(1, 0.7, t) : t < fork ? 1 - 0.08 * t / fork : lerp(0.92, 0.25, (t - fork) / (1 - fork))) + r0 * 0.4 * spread * Math.exp(-t * top / r0);
 
   // Where a clump goes on the outside of the crown, at height u (0-1) and angle a. The outline is a little uneven.
   const edge = (u, a) => {
@@ -100,18 +124,19 @@ export function growTree(o) {
     return [c[0] + Math.cos(a) * out, y, c[2] + Math.sin(a) * out];
   };
 
-  // Grows a curved, slightly swaying branch that sets off towards `first` and ends in a clump of leaves.
+  // Grows a curved, slightly swaying branch that sets off towards `first` and ends in a clump of leaves. If `leafy` is
+  // set, it has leaves that long all along it instead.
   const starts = []; // where smaller branches can start: { p, r, d }, d being the way the wood runs there
-  const grow = (id, level, from, to, first, r, u, on, at) => {
+  const grow = (id, level, from, to, first, r, u, on, at, leafy = 0) => {
     const length = len(add(to, from, -1)), n = Math.max(3, Math.round(length / 0.25)), mid = add(from, first, length * 0.45);
     const pts = [];
     for (let i = 0; i <= n; i++) {
       const s = i / n, sway = length * lerp(0.15, 0.5, twist) * Math.sin(Math.PI * s);
       const p = [0, 1, 2].map(k => (1 - s) ** 2 * from[k] + 2 * s * (1 - s) * mid[k] + s * s * to[k] + (noise(s * 3, id, k, o.seed) - 0.5) * sway);
-      pts.push({ p, r: r * lerp(1, 0.4, s) });
+      pts.push({ p, r: r * lerp(1, 0.4, s), w: leafy * (s < 0.2 ? s / 0.2 : lerp(1, 0.4, (s - 0.2) / 0.8)) });
     }
     branches.push({ id, level, pts, on, at });
-    clumps.push({ on: id, p: to, r: puffAt(u) * lerp(0.75, 1.2, rnd(id, 8)) });
+    if (!leafy) clumps.push({ on: id, p: to, r: puffAt(u) * lerp(0.75, 1.2, rnd(id, 8)) });
     if (level === 1) pts.slice(1).forEach((q, i) => starts.push({ ...q, d: unit(add(q.p, pts[i].p, -1)), on: id, at: i + 1 }));
   };
 
@@ -119,8 +144,9 @@ export function growTree(o) {
   for (let i = 0; i <= 24; i++) trunk.push({ p: trunkAt(i / 24), r: trunkR(i / 24) });
   branches.push({ id: 1, level: 0, pts: trunk });
   const end = trunk[24], tip = puffAt(1); // a clump round the trunk's end and one at the very top
-  clumps.push({ on: 1, p: end.p, r: tip * 1.2 });
-  grow(2, 2, end.p, [end.p[0], o.height - tip * 0.85, end.p[2]], [0, 1, 0], end.r, 1);
+  if (!conifer && !palm) clumps.push({ on: 1, p: end.p, r: tip * 1.2 });
+  if (conifer) grow(2, 2, end.p, [end.p[0], o.height, end.p[2]], [0, 1, 0], end.r, 1, undefined, undefined, 0.5 * leafSize);
+  else if (!palm) grow(2, 2, end.p, [end.p[0], o.height - tip * 0.85, end.p[2]], [0, 1, 0], end.r, 1);
   for (const q of trunk) if (q.p[1] > base) starts.push({ ...q, d: [0, 1, 0] });
 
   for (let i = 0; spread && i < 5; i++) { // roots: down the side of the trunk, then out and into the ground
@@ -131,6 +157,27 @@ export function growTree(o) {
       pts.push({ p: [Math.cos(turn) * out, r0 * lerp(1, 2.4, spread) * (1 - s) ** 3 - r0 * 0.3 * s * s, Math.sin(turn) * out], r: r0 * lerp(0.6, 0.28, s) });
     }
     branches.push({ id, level: 0, pts });
+  }
+
+  if (palm) { // the first leaves stand up in the middle, and the last ones hang down round the outside
+    const count = o.branches * 2;
+    for (let i = 1; i <= count; i++) {
+      const id = 100 + i, e = (i - 0.5) / count, a = rnd(1, 3) * TAU + i * 2.39996 + (rnd(id, 0) - 0.5) * 0.4, long = half * lerp(0.85, 1.15, rnd(id, 1));
+      const out = long * lerp(0.45, 0.95, Math.sqrt(e)), to = add(end.p, [Math.cos(a) * out, long * lerp(0.6, -0.65, e), Math.sin(a) * out]);
+      grow(id, 1, end.p, to, unit([Math.cos(a), lerp(1.6, 0.5, e), Math.sin(a)]), Math.min(0.08, end.r * 0.4), 1, undefined, undefined, long * 0.32 * leafSize);
+    }
+    return { branches, clumps, leafScale: 1 };
+  }
+  if (conifer) { // layers of branches up the trunk, each layer turned and a little uneven
+    const layers = Math.max(3, Math.round((o.height - base) / conifer.gap * lerp(0.7, 1.3, o.fullness / 100)));
+    for (let k = 0; k < layers; k++) for (let j = 0; j < o.branches; j++) {
+      const id = 100 + k * 20 + j, u = clamp((k + (rnd(id, 0) - 0.5) * 0.5) / (layers - 1), 0, 1), y = lerp(base, top * 0.98, u);
+      const a = rnd(1, 3) * TAU + k * 2.39996 + TAU * (j + (rnd(id, 1) - 0.5) * 0.5) / o.branches, start = trunkAt(y / top);
+      const out = Math.max(0.2, half * CROWNS[o.crown](u) * lerp(0.75, 1.1, rnd(id, 2)));
+      const to = [start[0] + Math.cos(a) * out, Math.max(0.15, y + out * (conifer.rise + 0.3 * (u - 0.5))), start[2] + Math.sin(a) * out]; // higher ones rise more
+      grow(id, 1, start, to, unit([Math.cos(a), 0.15, Math.sin(a)]), Math.min(trunkR(y / top) * 0.4, 0.02 + out * 0.015), u, undefined, undefined, (0.25 + out * conifer.wide) * leafSize);
+    }
+    return { branches, clumps, leafScale: 1 };
   }
 
   // The steps 0.5698 and 0.7549 spread points evenly up and around the crown, and adding one leaves the others in place.
@@ -149,6 +196,14 @@ export function growTree(o) {
     const q = starts.reduce((best, next) => (cost(next) < cost(best) ? next : best));
     grow(id, 2, q.p, to, unit(add(q.d, unit(add(to, q.p, -1)))), q.r * 0.6, u, q.on, q.at);
   }
+  const strands = o.type === 'willow' ? half * 18 * lerp(0.6, 1.4, o.fullness / 100) : 0;
+  const limbs = starts.filter(q => q.on); // the main branches, not the trunk
+  for (let i = 1; i <= strands; i++) { // over the edge of the crown, then down towards the ground
+    const id = 5000 + i, u = lerp(0.15, 0.8, (rnd(3, 2) + i * 0.5698) % 1), a = TAU * ((rnd(3, 3) + i * 0.7549) % 1), over = edge(u, a);
+    const far = q => len(add(over, q.p, -1)), q = limbs.reduce((best, next) => (far(next) < far(best) ? next : best));
+    const to = [over[0] + Math.cos(a) * 0.4, Math.max(0.3, over[1] * lerp(0.12, 0.55, rnd(id, 0))), over[2] + Math.sin(a) * 0.4];
+    grow(id, 2, q.p, to, unit(add(add(over, q.p, -1), [Math.cos(a) * 0.5, 0.6, Math.sin(a) * 0.5])), Math.min(q.r * 0.5, 0.03), u, q.on, q.at, 0.6 * leafSize);
+  }
   return { branches, clumps, leafScale: 1 };
 }
 
@@ -163,11 +218,12 @@ function ageTree(tree, o) {
   for (const { id, level, pts, on, at } of tree.branches) {
     const parent = aged.get(on), first = pts[0].p;
     // When it starts growing, from 0 (seedling) to 1 (full-grown). Lower main branches come first, and twigs come last.
-    const born = id <= 2 ? 0 : level === 0 ? 0.15 : level === 1 ? lerp(0.1, 0.4, first[1] / top) + rnd(id, 20) * 0.1 : Math.max(parent ? parent.born + 0.1 : 0, lerp(0.3, 0.75, rnd(id, 20)));
-    const grown = id <= 2 ? 1 : clamp((young - born) / (1 - born), 0, 1);
+    const born = id <= 2 ? 0 : level === 0 ? 0.15 : level === 1 && CONIFERS[o.type] ? -0.1 : level === 1 ? lerp(0.1, 0.4, first[1] / top) + rnd(id, 20) * 0.1 : Math.max(parent ? parent.born + 0.1 : 0, lerp(0.3, 0.75, rnd(id, 20)));
+    const grown = id <= 2 || (o.type === 'palm' && level === 1) ? 1 : clamp((young - born) / (1 - born), 0, 1);
     if (!grown || (on && !parent)) continue;
     const start = parent ? parent.pts[at].p : add([0, 0, 0], first, size), reach = size * Math.sqrt(grown);
-    aged.set(id, { id, level, on, at, born, grown, pts: pts.map(({ p, r }) => ({ p: add(start, add(p, first, -1), reach), r: r * wide * lerp(0.6, 1, grown) })) });
+    const leafy = o.type !== 'palm' && rnd(id, 21) < old * 0.55 ? 0 : size * lerp(1.6, 1, young) * lerp(0.5, 1, grown); // like the clumps below
+    aged.set(id, { id, level, on, at, born, grown, pts: pts.map(({ p, r, w }) => ({ p: add(start, add(p, first, -1), reach), r: r * wide * lerp(0.6, 1, grown), w: (w || 0) * leafy })) });
   }
   // Young trees have fewer clumps, so each one is bigger for its size. In voxel, each is at least about a block wide.
   const least = o.style === 'voxel' && young < 1 ? o.block / 100 * 0.8 : 0;
@@ -250,28 +306,82 @@ const colorsFor = o => ({
   leaves: ramp(o.leaf, 9, 0.4, 1.55, 0.06),
   rings: ramp(blend(o.bark, '#e6c48f', 0.7), 3, 0.75, 1.1, 0),
 });
+// The branches with leaves all along them. Only living trees have any.
+const leafyOf = (tree, o) => (o.state === 'alive' ? tree.branches.filter(b => b.pts.some(q => q.w > 0)) : []);
 const pickColor = (list, light) => list[Math.floor(clamp(light, 0, 0.999) * list.length)];
+
+const shapeTree = o => cutTree(ageTree(growTree(o), o), o);
+const buildTree = (tree, o, fullWood) => (o.style === 'low-poly' ? polyTree(tree, o) : voxelTree(tree, o, fullWood));
 
 // Builds one tree from the settings that pickTree chose.
 export function makeMesh(o) {
-  const tree = cutTree(ageTree(growTree(o), o), o);
-  return o.style === 'low-poly' ? polyTree(tree, o) : voxelTree(tree, o);
+  return buildTree(shapeTree(o), o, false);
+}
+
+// Builds the same tree as separate parts, so a game can make the trunk solid but not the leaves. Returns { trunk,
+// branches, leaves, collision }. Each part is like makeMesh's result, but can be empty. The trunk includes the roots, and
+// a log or stump is all trunk except for any branch stubs. `collision` is a list of simple solid shapes that follow the
+// trunk and roots, as { positions, index }. Each one is made to be used as a convex shape.
+export function makeParts(o) {
+  const tree = shapeTree(o), mesh = buildTree(tree, o, true), moved = [];
+  const [trunk, branches, leaves] = [0, 1, 2].map(() => ({ positions: [], normals: [], colors: [], index: [] }));
+  mesh.index.forEach((corner, i) => {
+    const part = [trunk, branches, leaves][mesh.parts[Math.floor(i / 3)]];
+    if (moved[corner] === undefined) {
+      moved[corner] = part.positions.length / 3;
+      for (const key of ['positions', 'normals', 'colors']) part[key].push(...mesh[key].slice(corner * 3, corner * 3 + 3));
+    }
+    part.index.push(moved[corner]);
+  });
+  return { trunk, branches, leaves, collision: solidShapes(tree) };
+}
+
+// The collision shapes: up to six 8-sided pieces along the trunk, and two along each root.
+function solidShapes(tree) {
+  const shapes = [], sides = 8;
+  for (const { id, level, pts } of tree.branches) {
+    if (level) continue;
+    const last = id === 1 ? pts.length - 1 : 8, parts = Math.min(last, id === 1 ? 6 : 2); // the ends of roots are underground
+    for (let i = 0; i < parts; i++) {
+      const ends = [i, i + 1].map(k => pts[Math.round(k * last / parts)]), dir = unit(add(ends[1].p, ends[0].p, -1)); // both ends face this way, so they can't cross
+      const u = unit(cross(dir, Math.abs(dir[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1])), w = cross(dir, u), positions = [], index = [];
+      for (const { p, r } of ends) {
+        for (let j = 0; j < sides; j++) positions.push(...add(add(p, u, Math.cos(TAU * j / sides) * r), w, Math.sin(TAU * j / sides) * r));
+      }
+      for (let j = 0; j < sides; j++) {
+        const j2 = (j + 1) % sides;
+        index.push(j, j2, j2 + sides, j, j2 + sides, j + sides);
+        if (j > 1) index.push(0, j, j - 1, sides, sides + j - 1, sides + j); // the two ends
+      }
+      shapes.push({ positions, index });
+    }
+  }
+  return shapes;
 }
 
 // Builds the blocks. Only faces that show are made, and each block has one colour.
-// Returns { positions, normals, colors, index, blocks }: plain arrays that any engine can turn into a mesh.
-export function voxelTree(tree, o) {
+// Returns { positions, normals, colors, index, parts, blocks }: plain arrays that any engine can turn into a mesh. `parts`
+// has a number for each triangle: 0 trunk, 1 branches or 2 leaves. With `fullWood`, the trunk also has faces
+// where branches or leaves cover it, and branches have them under leaves. So hiding the leaves leaves no holes, and the
+// trunk is solid by itself.
+export function voxelTree(tree, o, fullWood = false) {
   const size = o.block / 100, rough = o.rough / 100, full = o.fullness / 100, twist = o.twist / 100;
 
   const [angular, up, down, ragged] = CLUMP_SHAPES[o.leafShape], thick = 1 + (o.leafThick - 30) / 100;
   const clumps = tree.clumps.map(({ p, r }) => ({ p, r: r * (1 + (o.leafSize - 50) / 120) }));
   const edge = 1 + ragged / 2, reachOf = clump => clump.r * edge * Math.max(1, 1.2 * up * thick, 1.2 * down * thick); // the furthest its leaves can go
 
+  // Leaves along branches: never thinner than about a block, so they don't vanish.
+  const leafy = leafyOf(tree, o), { flat, droop } = LEAFY[o.type] || {};
+  const wideAt = w => Math.max(w, size * 0.7), tallAt = w => Math.max(w * flat * thick, size * 0.7);
+  const leafyReach = w => 1.2 * (Math.max(wideAt(w), tallAt(w)) + droop * wideAt(w));
+
   // One grid big enough for the whole tree, with an empty edge so a block's neighbours can always be looked up.
   const lo = [0, 0, 0], hi = [0, 0, 0];
   const cover = (p, r) => p.forEach((v, i) => { lo[i] = Math.min(lo[i], v - r); hi[i] = Math.max(hi[i], v + r); });
   for (const b of tree.branches) for (const q of b.pts) cover(q.p, q.r + size * 2);
   for (const c of clumps) cover(c.p, reachOf(c) + size);
+  for (const b of leafy) for (const q of b.pts) cover(q.p, leafyReach(q.w) + size);
   lo[1] = 0;
   const from = lo.map(v => Math.floor(v / size) - 1), dims = hi.map((v, i) => Math.floor(v / size) + 2 - from[i]);
   const step = [1, dims[0], dims[0] * dims[1]], cells = step[2] * dims[2];
@@ -288,6 +398,7 @@ export function voxelTree(tree, o) {
   };
 
   const ringAt = new Uint8Array(cells); // 1 or 2 on cut ends, for a light or dark ring
+  const isTrunk = new Uint8Array(cells); // the trunk comes first, so branches that start inside it don't change this
   for (const branch of tree.branches) {
     const { id, level, pts } = branch, cuts = cutsOf(branch);
     const spare = len(add(pts.at(-1).p, pts[0].p, -1)) < size * 2 ? size / 2 : 0; // so a piece shorter than a block or two doesn't vanish
@@ -305,7 +416,7 @@ export function voxelTree(tree, o) {
         for (let axis = 0; axis < 3; axis++) {
           cell[axis] = next[axis];
           const c = at(...cell);
-          if (cell[1] >= 0 && !kind[c] && !isPast(cell.map(v => (v + 0.5) * size))) { kind[c] = type; tone[c] = 0.5; depth[c] = 1; }
+          if (cell[1] >= 0 && !kind[c] && !isPast(cell.map(v => (v + 0.5) * size))) { kind[c] = type; tone[c] = 0.5; depth[c] = 1; if (!level) isTrunk[c] = 1; }
         }
       }
 
@@ -317,7 +428,7 @@ export function voxelTree(tree, o) {
         // Bark lines run along the branch, winding round it if the tree is twisted.
         const turn = Math.atan2(dot(off, w), dot(off, u)) / TAU + 1 + s * twist * 0.12, column = Math.floor(turn * columns) % columns;
         const bark = hash(o.seed, id, column, Math.floor(s / 1.3 + hash(o.seed, id, column, -1) * 4));
-        if (d < r + (bark - 0.5) * rough * size * 0.8 && d / r < depth[c]) { if (kind[c] !== WOOD) kind[c] = type; tone[c] = bark; depth[c] = d / r; }
+        if (d < r + (bark - 0.5) * rough * size * 0.8 && d / r < depth[c]) { if (kind[c] !== WOOD) kind[c] = type; tone[c] = bark; depth[c] = d / r; if (!level) isTrunk[c] = 1; }
         if (kind[c] && d < r - size * 0.5 && cuts.some(cut => dot(add(p, cut.p, -1), cut.n) > -size)) ringAt[c] = 1 + Math.floor(d / size) % 2;
       });
       along += length;
@@ -338,6 +449,22 @@ export function voxelTree(tree, o) {
     if (kind[c] === WOOD || near[c] >= 1) continue;
     const r = clumps[owner[c]].r, groove = r < size * 3 ? 0 : Math.min(0.2, size / r * lerp(1.2, 0.5, full)); // none on tiny clumps
     if (near[c] < 0.6 || second[c] - near[c] > groove) kind[c] = LEAF;
+  }
+
+  for (const { id, pts } of leafy) {
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i], line = add(b.p, a.p, -1), length = len(line);
+      if (!a.w && !b.w) continue;
+      around(a.p, b.p, leafyReach(Math.max(a.w, b.w)), (c, p) => {
+        if (kind[c] === WOOD) return;
+        const v = add(p, a.p, -1), t = clamp(dot(v, line) / (length * length), 0, 1), off = add(v, line, -t), w = lerp(a.w, b.w, t);
+        const across = Math.sqrt(off[0] * off[0] + off[2] * off[2]), x = across / wideAt(w), y = (off[1] + across * droop) / tallAt(w);
+        const rag = hash(Math.floor(p[0] / size), Math.floor(p[1] / size), Math.floor(p[2] / size), o.seed + 1) - 0.5;
+        if (Math.sqrt(x * x + y * y) + rag * 0.4 < 1) { kind[c] = LEAF; owner[c] = id; }
+      });
+    }
+    const tip = at(...pts.at(-1).p.map(v => Math.floor(v / size))); // so even a seedling has a leaf
+    if (kind[tip] !== WOOD) { kind[tip] = LEAF; owner[tip] = id; }
   }
 
   // A young tree's clumps can be too small to reach any block's middle, so each one always fills the block it's in.
@@ -375,10 +502,12 @@ export function voxelTree(tree, o) {
   }, 0) / total;
 
   const { barks, leaves, rings } = colorsFor(o);
-  const positions = [], normals = [], colors = [], index = [];
+  const positions = [], normals = [], colors = [], index = [], parts = [];
+  const partOf = c => (kind[c] === LEAF ? 2 : isTrunk[c] ? 0 : 1);
   let blocks = 0;
   for (let z = from[2] + 1; z < from[2] + dims[2] - 1; z++) for (let y = 0; y < from[1] + dims[1] - 1; y++) for (let x = from[0] + 1; x < from[0] + dims[0] - 1; x++) {
-    const c = at(x, y, z), shown = kind[c] ? SIDES.filter((_, i) => !kind[c + moves[i]]) : [];
+    const c = at(x, y, z), part = partOf(c);
+    const shown = kind[c] ? SIDES.filter((_, i) => !kind[c + moves[i]] || (fullWood && part < partOf(c + moves[i]))) : [];
     if (!shown.length) continue;
     blocks++;
     const open = sky(x, y, z), speck = hash(x, y, z, o.seed) - 0.5;
@@ -395,9 +524,10 @@ export function voxelTree(tree, o) {
         colors.push(...color);
       }
       index.push(first, first + 1, first + 2, first, first + 2, first + 3);
+      parts.push(part, part);
     }
   }
-  return { positions, normals, colors, index, blocks };
+  return { positions, normals, colors, index, parts, blocks };
 }
 
 // A ball of 80 triangles: an icosahedron with each side cut into four. Each corner is a direction from its middle.
@@ -410,13 +540,15 @@ const BALL = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 
 });
 
 // Builds the low-poly version: branches with flat sides, and clumps covered in single leaves. Each triangle has one
-// colour. Returns { positions, normals, colors, index, leaves }, like voxelTree, with the number of leaves at the end.
+// colour. Returns { positions, normals, colors, index, parts, leaves }, like voxelTree, with the number of leaves at the end.
 export function polyTree(tree, o) {
   const rough = o.rough / 100, full = o.fullness / 100, twist = o.twist / 100, { barks, leaves, rings } = colorsFor(o);
-  const positions = [], normals = [], colors = [], index = [];
+  const positions = [], normals = [], colors = [], index = [], parts = [];
+  let part; // what's being drawn: 0 trunk, 1 branches or 2 leaves
   const facing = (a, b, c) => unit(cross(add(b, a, -1), add(c, a, -1)));
   const face = (a, b, c, color) => { // corners run anticlockwise seen from outside
     const n = facing(a, b, c);
+    parts.push(part);
     for (const p of [a, b, c]) {
       index.push(index.length);
       positions.push(...p);
@@ -436,11 +568,13 @@ export function polyTree(tree, o) {
   });
 
   for (const { id, level, pts, cutStart, cutEnd } of tree.branches) {
+    part = level ? 1 : 0;
     const last = pts.length - 1, root = level === 0 && id !== 1;
-    const sides = id === 1 ? 9 : level === 2 ? 4 : 6, parts = Math.min(last, id === 1 ? 9 : root ? 8 : level === 2 ? 3 : 5);
+    const skin = o.type === 'willow' && id > 5000 && o.state === 'alive' ? leaves : barks; // living willow strands are green
+    const sides = id === 1 ? 9 : level === 2 ? 4 : 6, steps = Math.min(last, id === 1 ? 9 : root ? 8 : level === 2 ? 3 : 5);
     let u, ring, along = 0, before;
-    for (let i = 0; i <= parts; i++) {
-      const k = Math.round(i * last / parts), { p } = pts[k], r = pts[k].r * (root && !i ? 0.4 : 1); // roots start narrow, inside the trunk
+    for (let i = 0; i <= steps; i++) {
+      const k = Math.round(i * last / steps), { p } = pts[k], r = pts[k].r * (root && !i ? 0.4 : 1); // roots start narrow, inside the trunk
       const dir = unit(add(pts[Math.min(k + 1, last)].p, pts[Math.max(k - 1, 0)].p, -1));
       u = u ? unit(add(u, dir, -dot(u, dir))) : unit(cross(dir, Math.abs(dir[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1])); // carried along, so the sides line up
       const w = cross(dir, u), next = [];
@@ -455,19 +589,20 @@ export function polyTree(tree, o) {
         const j2 = (j + 1) % sides;
         if (ring) {
           const bark = hash(o.seed, id, j, 80 + Math.floor(i / 2)), light = 0.5 + 0.15 * facing(ring[j], ring[j2], next[j2])[1] + (bark - 0.5) * lerp(0.1, 0.65, rough);
-          face(ring[j], ring[j2], next[j2], pickColor(barks, light));
-          face(ring[j], next[j2], next[j], pickColor(barks, light));
+          face(ring[j], ring[j2], next[j2], pickColor(skin, light));
+          face(ring[j], next[j2], next[j], pickColor(skin, light));
         }
-        if (i === parts && !cutEnd) face(next[j], next[j2], add(p, dir, r), pickColor(barks, 0.5));
+        if (i === steps && !cutEnd) face(next[j], next[j2], add(p, dir, r), pickColor(skin, 0.5));
         if (root && !i) face(next[j2], next[j], add(p, dir, -r), pickColor(barks, 0.5));
       }
-      if (i === parts && cutEnd) cutFace(p, next);
+      if (i === steps && cutEnd) cutFace(p, next);
       if (!i && cutStart) cutFace(p, [...next].reverse());
       ring = next;
       before = p;
     }
   }
 
+  part = 2;
   const { clumps } = tree, heights = clumps.map(clump => clump.p[1]), low = Math.min(...heights), high = Math.max(...heights);
   const tallness = y => (y > 0 ? 0.85 : 0.6); // flatter underneath, like the voxel clumps
   const depth = (p, clump) => { // how far p is from a clump's middle: less than 1 is inside
@@ -478,6 +613,18 @@ export function polyTree(tree, o) {
   const area = outline.reduce((sum, [x, y], k) => { const [x2, y2] = outline[(k + 1) % outline.length]; return sum + (x * y2 - x2 * y) / 2; }, 0);
   const cover = lerp(0.5, 1.2, full) * Math.sqrt(0.55 / area); // narrow leaves hide less, so there are more of them
   let leafCount = 0;
+  // One leaf, from its stem towards `ahead`. n is roughly the way its top faces. `lightFor` works out its light from that.
+  const drawLeaf = (stem, ahead, n, length, lightFor) => {
+    const side = unit(cross(ahead, n)), top = cross(side, ahead);
+    const at = ([x, l]) => add(add(stem, side, x * length), ahead, l * length), edges = outline.map(at), middle = at([0, 0.45]);
+    const bulge = length * 0.25 * o.leafThick / 100, light = lightFor(top);
+    edges.forEach((q, k) => {
+      const q2 = edges[(k + 1) % edges.length];
+      face(q, q2, add(middle, top, bulge), pickColor(leaves, light));
+      face(q2, q, add(middle, top, -bulge), pickColor(leaves, light - 0.06));
+    });
+    leafCount++;
+  };
   clumps.forEach((clump, i) => {
     const near = clumps.filter((other, j) => j !== i && len(add(clump.p, other.p, -1)) < (clump.r + other.r) * 1.2);
     const turn = hash(o.seed, i, 0, 100) * TAU, shift = (hash(o.seed, i, 1, 100) - 0.5) * 0.14;
@@ -504,17 +651,47 @@ export function polyTree(tree, o) {
       const n = unit([d[0], d[1] / tallness(d[1]), d[2]]);
       const hang = [(rnd(0) - 0.5) * 1.6, -1, (rnd(1) - 0.5) * 1.6], slope = unit(add(hang, n, -dot(hang, n))), lift = lerp(0.1, 0.5, rnd(2)) * (1 - 0.6 * Math.max(0, n[1]));
       const ahead = add(add([0, 0, 0], slope, Math.cos(lift)), n, Math.sin(lift)); // down the clump, with the tip sticking out a little (less on top)
-      const side = unit(cross(ahead, n)), top = cross(side, ahead), length = size * lerp(0.8, 1.2, rnd(3));
+      const length = size * lerp(0.8, 1.2, rnd(3));
       const stem = add(add(p, n, 0.12 * length), ahead, -0.3 * length); // just above the clump, so it doesn't cut into the leaf
-      const at = ([x, l]) => add(add(stem, side, x * length), ahead, l * length), edges = outline.map(at), middle = at([0, 0.45]);
-      const bulge = length * 0.25 * o.leafThick / 100, light = lightAt(p, top) + 0.05 + (rnd(4) - 0.5) * 0.16;
-      edges.forEach((q, k) => {
-        const q2 = edges[(k + 1) % edges.length];
-        face(q, q2, add(middle, top, bulge), pickColor(leaves, light));
-        face(q2, q, add(middle, top, -bulge), pickColor(leaves, light - 0.06));
-      });
-      leafCount++;
+      drawLeaf(stem, ahead, n, length, top => lightAt(p, top) + 0.05 + (rnd(4) - 0.5) * 0.16);
     }
   });
-  return { positions, normals, colors, index, leaves: leafCount };
+
+  const style = LEAFY[o.type], treeTop = tree.branches[0].pts.at(-1).p[1];
+  for (const { id, pts } of leafyOf(tree, o)) {
+    const last = pts.length - 1, round = style.round || id === 2, length = pts.slice(1).reduce((sum, q, k) => sum + len(add(q.p, pts[k].p, -1)), 0);
+    const shift = (hash(o.seed, id, 1, 100) - 0.5) * 0.14, lightAt = (p, n, s) => 0.1 + 0.17 * (n[1] + 1) + 0.15 * p[1] / treeTop + 0.2 * s + shift; // lighter towards the tips
+    const spot = s => { // the place, leaf length and directions part of the way along (s = 0-1)
+      const k = Math.min(last - 1, Math.floor(s * last)), t = s * last - k, dir = unit(add(pts[k + 1].p, pts[k].p, -1));
+      const side = unit(cross(dir, round ? (Math.abs(dir[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1]) : [0, 1, 0]));
+      return { p: add(pts[k].p, add(pts[k + 1].p, pts[k].p, -1), t), w: lerp(pts[k].w, pts[k + 1].w, t), dir, side, up: cross(side, dir) };
+    };
+
+    if (CONIFERS[o.type] && !round) { // a thin, roof-shaped pad under the needles, so you can't see through them
+      let before;
+      for (let i = 0; i <= 5; i++) {
+        const { p, w, side, up } = spot(i / 5), edge = way => add(add(p, side, way * w * 0.85), up, -w * 0.3);
+        const now = { p: add(p, up, 0.06), left: edge(-1), right: edge(1) };
+        if (before) {
+          const quad = (a, b, c, d, darker) => { const color = pickColor(leaves, lightAt(p, facing(a, b, c), i / 5) - darker); face(a, b, c, color); face(a, c, d, color); };
+          quad(before.p, before.right, now.right, now.p, 0.12);
+          quad(before.left, before.p, now.p, now.left, 0.12);
+          quad(now.p, now.right, before.right, before.p, -0.05);
+          quad(now.left, now.p, before.p, before.left, -0.05);
+        }
+        before = now;
+      }
+    }
+
+    const count = Math.max(id === 2 ? 16 : 3, Math.round(length / (o.leafSize / 100 * tree.leafScale * style.every * lerp(1.3, 0.7, full))));
+    const sides = round ? 1 : 2; // flat ones have a leaf on each side
+    for (let j = 0; j < count * sides; j++) {
+      const s = (Math.floor(j / sides) + 0.5) / count, { p, w, dir, side, up } = spot(s), rnd = k => hash(o.seed, id, j, 120 + k);
+      if (w < 0.01) continue;
+      const a = round ? j * 2.39996 : j % 2 * Math.PI, outward = add(add([0, 0, 0], side, Math.cos(a)), up, Math.sin(a));
+      const ahead = unit(add(add(add([0, 0, 0], outward, style.out), dir, style.along * lerp(0.8, 1.2, rnd(0))), [0, -1, 0], style.down + (rnd(1) - 0.5) * 0.3));
+      drawLeaf(p, ahead, round ? outward : up, w * lerp(0.8, 1.2, rnd(2)), top => lightAt(p, top, s) + 0.05 + (rnd(3) - 0.5) * 0.16);
+    }
+  }
+  return { positions, normals, colors, index, parts, leaves: leafCount };
 }

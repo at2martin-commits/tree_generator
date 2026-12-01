@@ -17,7 +17,8 @@
   label span, .setting span { display: flex; justify-content: space-between; margin-bottom: 4px; }
   /* A range slider: two plain sliders on top of each other, one grip apart, so their handles sit side by side and never
      overlap. They only show the values and work with the keyboard: dragHandles() does the dragging. */
-  .range { --grip: 14px; --tall: 20px; position: relative; height: 28px; cursor: ew-resize; user-select: none; touch-action: pan-y; }
+  .slide { display: flex; align-items: center; gap: 10px; }
+  .range { --grip: 14px; --tall: 20px; flex: 1; position: relative; height: 28px; cursor: ew-resize; user-select: none; touch-action: pan-y; }
   .range::before, .range::after, .range i { content: ''; position: absolute; top: calc(50% - 3px); height: 6px; border-radius: 3px; }
   .range::before { left: 0; right: 0; background: var(--line); }
   .range::after { left: calc(var(--grip) + var(--low) * (100% - 2 * var(--grip))); width: calc((var(--high) - var(--low)) * (100% - 2 * var(--grip))); background: var(--leaf); }
@@ -33,6 +34,7 @@
   .range input:focus-visible::-moz-range-thumb { background: var(--text); }
   output { color: var(--soft); font-variant-numeric: tabular-nums; }
   input, select { width: 100%; accent-color: var(--leaf); }
+  input[type=checkbox] { flex: none; width: 20px; height: 20px; margin: 0; cursor: pointer; }
   input[type=number], select, button { height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: #272e2a; color: inherit; font: inherit; }
   input[type=color] { height: 34px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: #272e2a; }
   button { cursor: pointer; white-space: nowrap; }
@@ -70,6 +72,7 @@
     input[type=number], input[type=color], select, button { height: 44px; font-size: 16px; }
     #prompt { font-size: 16px; }
     .range { --grip: 26px; --tall: 34px; height: 44px; }
+    input[type=checkbox] { width: 30px; height: 30px; }
     summary { padding: 10px 0; }
   }
 </style>
@@ -83,6 +86,7 @@
     <p id="heard" role="status"></p>
     <details>
       <summary>Words you can use</summary>
+      <p><b>Tree type:</b> oak, maple, birch, willow, pine, spruce, fir or palm.</p>
       <p><b>Size:</b> tall, short, wide, narrow, big, small, huge, tiny.</p>
       <p><b>Trunk and bark:</b> thick, thin, straight, leaning, twisted, smooth, rough.</p>
       <p><b>Branches and roots:</b> many branches, few branches, big roots, small roots, no roots.</p>
@@ -93,7 +97,7 @@
       <p><b>Colours:</b> red, purple, gold, white and more, or a code like #8a4fc4. Add dark, light or bright.</p>
       <p><b>How much:</b> slightly, very, more, less, taller, darker, or numbers such as 10 m tall, 12 branches or 50% twist.</p>
       <p><b>Ranges:</b> roots between 0% and 20%, lean 0-10, 6 to 10 m tall, or height min 6 max 10.</p>
-      <p>Only what you mention changes. Put a comma between ideas.</p>
+      <p>Only what you mention changes, but a tree type also sets its usual size, shape, leaves and colours. Put a comma between ideas.</p>
     </details>
   </form>
   <form id="controls">
@@ -104,7 +108,7 @@
     </div>
     <button id="get" type="button">Get code for a game</button>
     <button id="export" type="button">Export GLB</button>
-    <p id="hint">Drag a handle's left half for the min and its right half for the max. Each seed picks a value between them, shown by the white line. In voxel style, the leaf settings change whole clumps, because blocks are too big for single leaves.</p>
+    <p id="hint">Drag a handle's left half for the min and its right half for the max. Each seed picks a value between them, shown by the white line. Tick a slider's box to move both halves together as one value, then untick it to set a min and max. In voxel style, the leaf settings change whole clumps, because blocks are too big for single leaves.</p>
   </form>
 </div>
 <div id="view"><p id="info"></p></div>
@@ -115,6 +119,7 @@
   <label><span>Game made with</span><select id="engine">
     <option value="gd">Godot</option>
     <option value="js">JavaScript (browser games)</option>
+    <option value="cs" disabled hidden>Unity (C#)</option> <!-- off until it has been tested in Unity -->
   </select></label>
   <textarea id="text" readonly spellcheck="false" aria-label="Code"></textarea>
   <form class="row" method="dialog">
@@ -130,8 +135,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 import { GLTFExporter } from './vendor/three/exporters/GLTFExporter.js';
-import { SETTINGS, rangeText } from './settings.js';
-import { pickTree, makeMesh } from './tree.js';
+import { SETTINGS, rangeText, typeLook } from './settings.js';
+import { pickTree } from './tree.js';
 import { readPrompt } from './prompt.js';
 
 const $ = id => document.getElementById(id), view = $('view');
@@ -158,6 +163,7 @@ for (const [group, settings] of Object.entries(SETTINGS)) {
     const input = row.appendChild(document.createElement(s.options ? 'select' : 'input'));
     if (s.options) {
       for (const name of s.options) input.add(new Option(name[0].toUpperCase() + name.slice(1), name, name === s.value));
+      if (key === 'type') input.addEventListener('input', () => { for (const [k, value] of Object.entries(typeLook(input.value))) fields[k].set(value); });
     } else {
       input.type = 'color';
       input.setAttribute('value', s.value); // the attribute, so Reset comes back to it
@@ -167,8 +173,12 @@ for (const [group, settings] of Object.entries(SETTINGS)) {
 }
 
 function rangeField(s, row, out) {
-  const range = row.appendChild(document.createElement('div')), picked = document.createElement('i');
+  const slide = row.appendChild(document.createElement('div')), picked = document.createElement('i');
+  const range = slide.appendChild(document.createElement('div')), one = slide.appendChild(document.createElement('input'));
+  slide.className = 'slide';
   range.className = 'range';
+  Object.assign(one, { type: 'checkbox', title: 'Move as one value', ariaLabel: `${s.label}: move as one value` });
+  let now = s.value; // what the tree on screen uses
   const [low, high] = ['min', 'max'].map(end => {
     const input = range.appendChild(document.createElement('input'));
     Object.assign(input, { type: 'range', min: s.min, max: s.max, step: s.step, ariaLabel: `${s.label} ${end}` });
@@ -176,32 +186,41 @@ function rangeField(s, row, out) {
     return input;
   });
   range.append(picked);
-  low.addEventListener('input', () => { if (+low.value > +high.value) high.value = low.value; }); // each handle pushes the other along
-  high.addEventListener('input', () => { if (+high.value < +low.value) low.value = high.value; });
+  // Each handle pushes the other along, or always moves it too if the box is ticked.
+  low.addEventListener('input', () => { if (one.checked || +low.value > +high.value) high.value = low.value; });
+  high.addEventListener('input', () => { if (one.checked || +high.value < +low.value) low.value = high.value; });
+  one.addEventListener('input', () => { if (one.checked) low.value = high.value = now; }); // so the tree hardly changes
   dragHandles(range, low, high);
-  const get = () => [+low.value, +high.value];
+  const get = () => [low, high].map(input => +(s.min + Math.round((input.value - s.min) / s.step) * s.step).toFixed(2)); // whole steps, even during a drag
   return {
     get,
-    set: ends => { [low.value, high.value] = ends; },
+    set: ends => {
+      [low.value, high.value] = ends;
+      if (ends[0] !== ends[1]) one.checked = false; // a prompt or tree type set a range
+    },
     show: value => {
+      now = value;
       const ends = get();
       out.textContent = rangeText(ends, s.unit);
-      [...ends, value].forEach((n, i) => range.style.setProperty(['--low', '--high', '--at'][i], (n - s.min) / (s.max - s.min)));
+      [+low.value, +high.value, value].forEach((n, i) => range.style.setProperty(['--low', '--high', '--at'][i], (n - s.min) / (s.max - s.min)));
       picked.hidden = ends[0] === ends[1];
     },
   };
 }
 
-// Moves a handle only if you start on it and then drag sideways. Otherwise scrolling on a phone would move the sliders:
-// a plain slider's handle jumps to wherever your finger lands on its bar, even when you're only scrolling past.
+// Moves a handle only if you start on it (or just beside it) and then drag sideways. Otherwise scrolling on a phone would
+// move the sliders: a plain slider's handle jumps to wherever your finger lands on its bar, even when you're only
+// scrolling past. During a drag the handle follows your finger exactly, then settles on the nearest step.
 function dragHandles(range, low, high) {
+  const { step } = low;
   let drag = null;
   range.addEventListener('pointerdown', e => {
     if (e.button) return;
     const { left, width } = range.getBoundingClientRect(), grip = parseFloat(getComputedStyle(range).getPropertyValue('--grip'));
     const room = width - 2 * grip, x = e.clientX - left, span = low.max - low.min;
     const inner = input => grip + (input.value - low.min) / span * room; // where the handle touches the other one's side
-    const input = x >= inner(low) - grip && x < inner(low) ? low : x >= inner(high) && x <= inner(high) + grip ? high : null;
+    const spare = e.pointerType === 'mouse' ? 10 : 24, a = inner(low), b = inner(high); // fingers rarely land exactly on a handle
+    const input = x < (a + b) / 2 ? (x >= a - grip - spare && x < a + spare ? low : null) : x > b - spare && x <= b + grip + spare ? high : null;
     drag = input && { input, x: e.clientX, y: e.clientY, value: +input.value, scale: span / room, moving: e.pointerType === 'mouse' };
     if (drag) range.setPointerCapture(e.pointerId);
   });
@@ -211,13 +230,21 @@ function dragHandles(range, low, high) {
       const dx = Math.abs(e.clientX - drag.x), dy = Math.abs(e.clientY - drag.y);
       if (Math.max(dx, dy) < 8) return;
       if (dx < 2 * dy) { drag = null; return; } // up, down or slanted, so it's a scroll
-      Object.assign(drag, { moving: true, x: e.clientX }); // carry on from here, so the handle doesn't jump
+      drag.moving = true;
     }
     if (e.pointerType === 'mouse') drag.input.focus({ preventScroll: true }); // so the arrow keys can fine-tune it
+    low.step = high.step = 'any';
     drag.input.value = drag.value + (e.clientX - drag.x) * drag.scale;
     drag.input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  for (const type of ['pointerup', 'pointercancel']) range.addEventListener(type, () => { drag = null; });
+  for (const type of ['pointerup', 'pointercancel']) {
+    range.addEventListener(type, () => {
+      drag = null;
+      if (low.step === step) return;
+      low.step = high.step = step; // this also moves both handles to their nearest step
+      low.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
 }
 
 // ---- the 3D view
@@ -268,16 +295,51 @@ function fit() {
 // ---- building the tree
 const look = () => Object.fromEntries(Object.entries(fields).map(([key, f]) => [key, f.get()]));
 let waiting = 0, shown; // shown: the settings of the tree on screen
+let wanted, latest, making; // the next tree's settings, the last ones asked for (as text), and a promise while trees are being made
 function build() {
   waiting = 0;
-  const o = shown = pickTree(look(), Math.floor(+$('seed').value));
+  const o = pickTree(look(), Math.floor(+$('seed').value)), text = JSON.stringify(o);
   for (const [key, f] of Object.entries(fields)) f.show(o[key]);
   for (const { box, only } of styleOnly) box.hidden = only !== o.style;
-  const v = makeMesh(o), g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(v.positions, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(v.normals, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(v.colors, 3));
-  g.setIndex(v.index);
+  if (text === latest) return; // the handle moved, but not by a whole step
+  latest = text;
+  wanted = o;
+  making ||= makeTrees();
+}
+
+// Trees are made on another thread, so the sliders never have to wait for one. If the settings change several times
+// while a tree is being made, only the newest ones are made next.
+const maker = new Worker(URL.createObjectURL(new Blob([`
+  import { makeMesh, makeParts } from '${new URL('tree.js', location)}';
+  onmessage = ({ data: { o, split } }) => {
+    if (split) return postMessage(makeParts(o));
+    const v = makeMesh(o), lists = [v.positions, v.normals, v.colors].map(list => new Float32Array(list)), index = new Uint32Array(v.index);
+    postMessage({ lists, index, blocks: v.blocks, leaves: v.leaves }, [...lists, index].map(list => list.buffer));
+  };`], { type: 'text/javascript' })), { type: 'module' });
+let lastJob = Promise.resolve(); // so it's only asked for one thing at a time
+const ask = (o, split) => (lastJob = lastJob.catch(() => {}).then(() => new Promise((done, failed) => {
+  maker.onmessage = e => done(e.data);
+  maker.onerror = failed;
+  maker.postMessage({ o, split });
+})));
+async function makeTrees() {
+  while (wanted) {
+    const o = wanted;
+    wanted = null;
+    try {
+      showTree(o, await ask(o, false));
+    } catch (err) {
+      console.error('Could not make the tree.', err);
+    }
+  }
+  making = null;
+}
+
+function showTree(o, v) {
+  shown = o;
+  const g = new THREE.BufferGeometry();
+  ['position', 'normal', 'color'].forEach((name, i) => g.setAttribute(name, new THREE.BufferAttribute(v.lists[i], 3)));
+  g.setIndex(new THREE.BufferAttribute(v.index, 1));
   g.computeBoundingSphere();
   treeMesh.geometry.dispose();
   treeMesh.geometry = g;
@@ -303,7 +365,7 @@ $('ask').addEventListener('submit', e => {
   const { changes, fixed, later, unknown } = readPrompt($('prompt').value, look(), SETTINGS);
   for (const [key, { value }] of Object.entries(changes)) fields[key].set(value);
   rebuild();
-  const said = Object.values(changes).map(change => change.say);
+  const said = Object.values(changes).map(change => change.say).filter(Boolean); // not the ones a tree type set
   $('heard').textContent = [
     said.length ? `Set: ${said.join(', ')}.` : 'Nothing changed.',
     fixed.length && `Read ${fixed.join(', ')}.`,
@@ -334,33 +396,45 @@ function download(data, name, type) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 $('export').addEventListener('click', async () => {
+  if (waiting) await new Promise(requestAnimationFrame); // so it always saves the newest tree
+  await making;
+  const o = shown, made = await ask(o, true);
   // Godot shows colours stored on the mesh as plain white, so they go in a small picture instead. Each colour gets a
   // 4x4 pixel square, so compressing the picture in 4x4 blocks can't mix them. There's room for 16: 7 bark, 9 leaf.
-  const { position, normal, color } = treeMesh.geometry.attributes, squares = new Map(), uv = [], rgb = new THREE.Color();
+  const squares = new Map(), rgb = new THREE.Color();
   const picture = Object.assign(document.createElement('canvas'), { width: 64, height: 4 }), pen = picture.getContext('2d');
-  for (let i = 0; i < color.count; i++) {
-    const style = rgb.fromBufferAttribute(color, i).getStyle();
-    if (!squares.has(style)) {
-      pen.fillStyle = style;
-      pen.fillRect(squares.size * 4, 0, 4, 4);
-      squares.set(style, squares.size);
-    }
-    uv.push((squares.get(style) + 0.5) / 16, 0.5); // the middle of its square
-  }
   const map = new THREE.CanvasTexture(picture);
   Object.assign(map, { colorSpace: THREE.SRGBColorSpace, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, flipY: false });
-  const shape = new THREE.BufferGeometry().setIndex(treeMesh.geometry.index);
-  shape.setAttribute('position', position).setAttribute('normal', normal).setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   // .glb files use this kind of material. The exporter would make the page's simpler one look shiny.
-  const tree = new THREE.Mesh(shape, new THREE.MeshStandardMaterial({ name: 'tree', map, roughness: 1 }));
-  const kind = { alive: 'tree', dead: 'dead_tree', 'fallen log': 'log', stump: 'stump', 'dead stump': 'dead_stump' }[shown.state];
-  tree.name = `${kind}_seed_${shown.seed}${shown.age === 70 ? '' : `_age_${Math.round(shown.age)}`}`;
+  const material = new THREE.MeshStandardMaterial({ name: 'tree', map, roughness: 1 }), tree = new THREE.Group();
+  // Each part is its own object. When Godot imports "trunk-col", it makes the trunk solid and names it "trunk". Other
+  // engines can use the names, or the part and solid labels, which are saved as glTF "extras".
+  for (const part of ['trunk', 'branches', 'leaves']) {
+    const { positions, normals, colors, index } = made[part], uv = [];
+    if (!index.length) continue;
+    for (let i = 0; i < colors.length; i += 3) {
+      const style = rgb.fromArray(colors, i).getStyle();
+      if (!squares.has(style)) {
+        pen.fillStyle = style;
+        pen.fillRect(squares.size * 4, 0, 4, 4);
+        squares.set(style, squares.size);
+      }
+      uv.push((squares.get(style) + 0.5) / 16, 0.5); // the middle of its square
+    }
+    const shape = new THREE.BufferGeometry().setIndex(index);
+    [['position', positions, 3], ['normal', normals, 3], ['uv', uv, 2]].forEach(([name, list, size]) => shape.setAttribute(name, new THREE.Float32BufferAttribute(list, size)));
+    const mesh = new THREE.Mesh(shape, material), solid = part === 'trunk';
+    Object.assign(mesh, { name: solid ? 'trunk-col' : part, userData: { part, solid } });
+    tree.add(mesh);
+  }
+  const kind = { alive: 'tree', dead: 'dead_tree', 'fallen log': 'log', stump: 'stump', 'dead stump': 'dead_stump' }[o.state];
+  tree.name = `${kind}_seed_${o.seed}${o.age === 70 ? '' : `_age_${Math.round(o.age)}`}`;
   download(await new GLTFExporter().parseAsync(tree, { binary: true }), `${tree.name}.glb`, 'model/gltf-binary');
 });
 
 // ---- code for games: the whole generator, with the current settings on top. Loaded now, so it's the same version the
 // page is using and still works if the server stops.
-const [treeJs, treeGd] = await Promise.all(['tree.js', 'tree.gd'].map(async name => (await fetch(name)).text()));
+const [treeJs, treeGd, treeCs] = await Promise.all(['tree.js', 'tree.gd', 'tree.cs'].map(async name => (await fetch(name)).text()));
 const CODE = {
   js: settings => `// Trees made with the Tree Generator. In LOOK, [0, 20] is a min and a max: each seed picks its own value between
 // them. Use the same number twice to keep a setting fixed. The seed can be any whole number, and the same seed always
@@ -375,10 +449,17 @@ const CODE = {
 //   shape.setAttribute('color', new THREE.Float32BufferAttribute(tree.colors, 3));
 //   shape.setIndex(tree.index);
 //   scene.add(new THREE.Mesh(shape, new THREE.MeshLambertMaterial({ vertexColors: true })));
+// To make the trunk solid but not the leaves, use makeTreeParts(seed) instead. It gives you trunk, branches and leaves,
+// which each work like makeTree's result but can be empty, and collision: a list of simple { positions, index } shapes
+// for the trunk and roots. Give each one to your physics engine as a convex shape.
 export const LOOK = ${settings};
 
 export function makeTree(seed, changes = {}) {
   return makeMesh({ ...pickTree(LOOK, seed), ...changes });
+}
+
+export function makeTreeParts(seed, changes = {}) {
+  return makeParts({ ...pickTree(LOOK, seed), ...changes });
 }
 
 ${treeJs}`,
@@ -391,6 +472,9 @@ ${treeJs}`,
 # To grow or cut down a tree, use its seed again with changes: make_tree(my_seed, {"age": 30}) or
 # make_tree(my_seed, {"state": "stump"}). Age goes from 0 (seedling) to 70 (full-grown) to 100 (old). State is "alive",
 # "dead", "fallen log", "stump" or "dead stump".
+# To make the trunk solid but not the leaves, use add_child(TreeLook.make_tree_parts(my_seed)) instead. It's a Node3D with
+# "trunk", "branches" and "leaves" meshes (empty ones are left out) and a "trunk_body" for the trunk and roots. On another
+# thread, use tree_parts(my_seed, LOOK), then pass its result to parts_to_node on the main thread.
 # Each tree takes a moment to make. Make them while the game loads, or run tree_arrays(my_seed, LOOK) on another thread
 # and pass its result to arrays_to_mesh.
 const LOOK := ${settings}
@@ -400,7 +484,38 @@ static func make_tree(tree_seed: int, changes := {}) -> ArrayMesh:
 	return arrays_to_mesh(tree_arrays(tree_seed, LOOK, changes))
 
 
+static func make_tree_parts(tree_seed: int, changes := {}) -> Node3D:
+	return parts_to_node(tree_parts(tree_seed, LOOK, changes))
+
+
 ${treeGd}`,
+  cs: () => `// Trees made with the Tree Generator. In MakeLook, Range(0, 20) is a min and a max: each seed picks its own value between
+// them. Use the same number twice to keep a setting fixed. The seed can be any whole number, and the same seed always
+// makes the same tree, so give every tree its own seed (1, 2, 3 and so on) if you don't want any repeats.
+// Metres, y up, trunk base at 0,0,0. A fallen log lies along x, with its middle over 0,0,0. To use it in Unity:
+//   GetComponent<MeshFilter>().mesh = TreeLook.ToUnity(TreeLook.MakeTree(seed));
+// The object also needs a MeshRenderer, with a material that shows vertex colours (Unity's usual Lit materials don't).
+// The colours are for projects set to Linear colour space. ToUnity hasn't been tested in Unity.
+// To grow or cut down a tree, use its seed again and change its settings first:
+//   TreeLook.Settings tree = TreeLook.Pick(seed);
+//   tree.age = 30; // 0 (seedling) to 70 (full-grown) to 100 (old)
+//   tree.state = "stump"; // or "alive", "dead", "fallen log" or "dead stump"
+//   TreeLook.TreeMesh mesh = TreeLook.MakeMesh(tree);
+// To make the trunk solid but not the leaves, use this instead. It makes a "tree" object with "trunk", "branches" and
+// "leaves" inside it (empty ones are left out), and only the trunk and roots have colliders:
+//   GameObject treeObject = TreeLook.ToUnityObject(TreeLook.MakeParts(TreeLook.Pick(seed)), material);
+// ToUnityObject hasn't been tested in Unity either.
+// Each tree takes a moment to make. MakeTree, MakeMesh and MakeParts can run on another thread, but use ToUnity and
+// ToUnityObject on the main one.
+${treeCs.replace('/*LOOK*/', () => `static Look MakeLook()
+    {
+        return new Look
+        {
+${Object.entries(look()).map(([key, value]) => `            ${key} = ${Array.isArray(value) ? `new Range(${value.join(', ')})` : JSON.stringify(value)},`).join('\n')}
+        };
+    }
+
+    public static TreeMesh MakeTree(long seed) { return MakeMesh(Pick(seed)); }`)}`,
 };
 const showCode = () => {
   const settings = JSON.stringify(look(), null, '\t').replace(/\[\s+(\S+)\s+(\S+)\s+\]/g, '[$1 $2]'); // each range on one line

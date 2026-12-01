@@ -6,7 +6,7 @@ const http = require('http'), fs = require('fs'), os = require('os'), path = req
 const PAGE = 'http://localhost:5214';
 const phonePages = () => Object.values(os.networkInterfaces()).flat()
   .filter(a => a.family === 'IPv4' && !a.internal).map(a => `http://${a.address}:5214`).join(' or ');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.gd': 'text/plain; charset=utf-8' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.gd': 'text/plain; charset=utf-8', '.cs': 'text/plain; charset=utf-8' };
 const open = () => { if (process.argv.includes('--open')) exec(`start "" "${PAGE}"`); };
 
 // Windows Firewall may let Node accept connections from anywhere, so only answer this PC and home-network addresses.

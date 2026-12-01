@@ -11,6 +11,7 @@ const CLUMP_SHAPES := {
 	"long": [0.0, 1.0, 2.0, 0.5],
 	"heart": [0.3, 0.9, 1.7, 0.4],
 	"maple": [0.2, 1.0, 1.0, 1.0],
+	"needles": [0.4, 1.3, 1.3, 0.9],
 }
 const LEAF_SHAPES := {
 	"round": [[0.38, 0.22], [0.38, 0.76]],
@@ -18,6 +19,19 @@ const LEAF_SHAPES := {
 	"long": [[0.14, 0.42]],
 	"heart": [[0.28, -0.14], [0.5, 0.2]],
 	"maple": [[0.46, 0.08], [0.26, 0.32], [0.6, 0.6], [0.2, 0.64]],
+	"needles": [[0.1, 0.4]],
+}
+const LEAFY := {
+	"pine": {"out": 0.8, "along": 0.9, "down": -0.15, "flat": 0.5, "droop": 0.05, "every": 0.35},
+	"spruce": {"out": 0.9, "along": 0.7, "down": 0.35, "flat": 0.4, "droop": 0.35, "every": 0.45},
+	"fir": {"out": 1.0, "along": 0.6, "down": 0.1, "flat": 0.35, "droop": 0.15, "every": 0.45},
+	"willow": {"out": 0.45, "along": 1.0, "down": 0.2, "flat": 1.0, "droop": 0.0, "every": 0.28, "round": true},
+	"palm": {"out": 1.0, "along": 0.7, "down": 0.55, "flat": 0.3, "droop": 0.6, "every": 0.22},
+}
+const CONIFERS := {
+	"pine": {"rise": 0.3, "gap": 0.95, "wide": 0.42},
+	"spruce": {"rise": -0.4, "gap": 0.7, "wide": 0.36},
+	"fir": {"rise": -0.05, "gap": 0.65, "wide": 0.38},
 }
 
 
@@ -27,10 +41,89 @@ static func tree_arrays(tree_seed: int, look: Dictionary, changes := {}) -> Arra
 	var o := _pick_tree(tree_seed, look)
 	o.merge(changes, true)
 	var tree := _cut_tree(tree_seed, _age_tree(tree_seed, _grow_tree(tree_seed, o), o), o)
-	return _poly_arrays(tree_seed, tree, o) if o.style == "low-poly" else _voxel_arrays(tree_seed, tree, o)
+	return _poly_arrays(tree_seed, tree, o, []) if o.style == "low-poly" else _voxel_arrays(tree_seed, tree, o, [], false)
 
 
-static func _voxel_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Array:
+# Makes the same tree as separate parts (see makeParts in tree.js): {"trunk", "branches", "leaves", "collision"}. The
+# first three are surface arrays, and can be empty. Each item in "collision" is the corners of one convex shape. This is
+# also safe to run on another thread.
+static func tree_parts(tree_seed: int, look: Dictionary, changes := {}) -> Dictionary:
+	var o := _pick_tree(tree_seed, look)
+	o.merge(changes, true)
+	var tree := _cut_tree(tree_seed, _age_tree(tree_seed, _grow_tree(tree_seed, o), o), o)
+	var parts := [] # each triangle's part: 0 trunk, 1 branches or 2 leaves
+	var whole := _poly_arrays(tree_seed, tree, o, parts) if o.style == "low-poly" else _voxel_arrays(tree_seed, tree, o, parts, true)
+	var out := {"collision": _solid_shapes(tree)}
+	var names := ["trunk", "branches", "leaves"]
+	for part in 3:
+		var verts := PackedVector3Array()
+		var normals := PackedVector3Array()
+		var colors := PackedColorArray()
+		var index := PackedInt32Array()
+		var moved := {}
+		for i in whole[Mesh.ARRAY_INDEX].size():
+			if parts[floori(i / 3.0)] != part:
+				continue
+			var corner: int = whole[Mesh.ARRAY_INDEX][i]
+			if not moved.has(corner):
+				moved[corner] = verts.size()
+				verts.append(whole[Mesh.ARRAY_VERTEX][corner])
+				normals.append(whole[Mesh.ARRAY_NORMAL][corner])
+				colors.append(whole[Mesh.ARRAY_COLOR][corner])
+			index.append(moved[corner])
+		out[names[part]] = _arrays(verts, normals, colors, index)
+	return out
+
+
+# Turns tree_parts' result into nodes: "trunk", "branches" and "leaves" meshes, plus a "trunk_body" that makes only the
+# trunk and roots solid. Parts with nothing in them are left out.
+static func parts_to_node(parts: Dictionary) -> Node3D:
+	var root := Node3D.new()
+	root.name = "tree"
+	for part in ["trunk", "branches", "leaves"]:
+		if parts[part][Mesh.ARRAY_VERTEX].is_empty():
+			continue
+		var node := MeshInstance3D.new()
+		node.name = part
+		node.mesh = arrays_to_mesh(parts[part])
+		root.add_child(node)
+	var body := StaticBody3D.new()
+	body.name = "trunk_body"
+	root.add_child(body)
+	for points in parts.collision:
+		var shape := CollisionShape3D.new()
+		shape.shape = ConvexPolygonShape3D.new()
+		shape.shape.points = points
+		body.add_child(shape)
+	return root
+
+
+static func _solid_shapes(tree: Dictionary) -> Array[PackedVector3Array]:
+	var shapes: Array[PackedVector3Array] = []
+	for branch in tree.branches:
+		if branch.level:
+			continue
+		var pts: Array = branch.pts
+		var last := pts.size() - 1 if branch.id == 1 else 8
+		var parts := mini(last, 6 if branch.id == 1 else 2)
+		for i in parts:
+			var from: Dictionary = pts[roundi(float(i) * last / parts)]
+			var to: Dictionary = pts[roundi(float(i + 1) * last / parts)]
+			var dir := _unit(_add(to.p, from.p, -1.0))
+			var u := _unit(_cross(dir, [1.0, 0.0, 0.0] if absf(dir[0]) < 0.9 else [0.0, 0.0, 1.0]))
+			var w := _cross(dir, u)
+			var points := PackedVector3Array()
+			for end in [from, to]:
+				for j in 8:
+					var p := _add(_add(end.p, u, cos(TAU * j / 8.0) * end.r), w, sin(TAU * j / 8.0) * end.r)
+					points.append(Vector3(p[0], p[1], p[2]))
+			shapes.append(points)
+	return shapes
+
+
+# These two add each triangle's part to `parts`. With `full_wood`, the trunk also has faces under
+# branches and leaves, and branches have them under leaves.
+static func _voxel_arrays(tree_seed: int, tree: Dictionary, o: Dictionary, parts: Array, full_wood: bool) -> Array:
 	var size: float = o.block / 100.0
 	var rough: float = o.rough / 100.0
 	var full: float = o.fullness / 100.0
@@ -48,6 +141,13 @@ static func _voxel_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Ar
 	var edge := 1.0 + ragged / 2.0
 	var stretch := maxf(1.0, maxf(1.2 * up * thick, 1.2 * down * thick))
 
+	var leafy := _leafy_of(tree, o)
+	var style: Dictionary = LEAFY.get(o.get("type", ""), {"flat": 0.0, "droop": 0.0})
+	var flat: float = style.flat
+	var droop: float = style.droop
+	var leafy_reach := func(w: float) -> float:
+		return 1.2 * (maxf(maxf(w, size * 0.7), maxf(w * flat * thick, size * 0.7)) + droop * maxf(w, size * 0.7))
+
 	var lo := [0.0, 0.0, 0.0]
 	var hi := [0.0, 0.0, 0.0]
 	var cover := func(p: Array, r: float) -> void:
@@ -59,6 +159,9 @@ static func _voxel_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Ar
 			cover.call(q.p, q.r + size * 2.0)
 	for clump in clumps:
 		cover.call(clump.p, clump.r * edge * stretch + size)
+	for b in leafy:
+		for q in b.pts:
+			cover.call(q.p, leafy_reach.call(q.w) + size)
 	var x0 := floori(lo[0] / size) - 1
 	var y0 := -1
 	var z0 := floori(lo[2] / size) - 1
@@ -81,6 +184,8 @@ static func _voxel_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Ar
 
 	var ring_at := PackedByteArray()
 	ring_at.resize(cells)
+	var is_trunk := PackedByteArray()
+	is_trunk.resize(cells)
 	for branch in tree.branches:
 		var pts: Array = branch.pts
 		var id: int = branch.id
@@ -112,6 +217,8 @@ static func _voxel_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Ar
 							kind[c] = type
 							tone[c] = 0.5
 							depth[c] = 1.0
+							if not branch.level:
+								is_trunk[c] = 1
 
 			var ax: float = a[0]
 			var ay: float = a[1]
@@ -147,6 +254,8 @@ static func _voxel_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Ar
 								kind[c] = type
 							tone[c] = bark
 							depth[c] = d / r
+							if not branch.level:
+								is_trunk[c] = 1
 						if cuts and kind[c] and d < r - size * 0.5 and _is_past(middle, cuts, -size):
 							ring_at[c] = 1 + floori(d / size) % 2
 			along += length
@@ -226,6 +335,46 @@ static func _voxel_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Ar
 		if near[c] < 0.6 or second[c] - near[c] > groove:
 			kind[c] = LEAF
 
+	for branch in leafy:
+		var pts: Array = branch.pts
+		for i in range(1, pts.size()):
+			var a: Array = pts[i - 1].p
+			var b: Array = pts[i].p
+			var aw: float = pts[i - 1].w
+			var bw: float = pts[i].w
+			if not aw and not bw:
+				continue
+			var line := _add(b, a, -1.0)
+			var length := _len(line)
+			var pad: float = leafy_reach.call(maxf(aw, bw))
+			for z in range(floori((minf(a[2], b[2]) - pad) / size), floori((maxf(a[2], b[2]) + pad) / size) + 1):
+				for y in range(maxi(0, floori((minf(a[1], b[1]) - pad) / size)), floori((maxf(a[1], b[1]) + pad) / size) + 1):
+					for x in range(floori((minf(a[0], b[0]) - pad) / size), floori((maxf(a[0], b[0]) + pad) / size) + 1):
+						var c := x - x0 + (y - y0) * row + (z - z0) * layer
+						if kind[c] == WOOD:
+							continue
+						var vx: float = (x + 0.5) * size - a[0]
+						var vy: float = (y + 0.5) * size - a[1]
+						var vz: float = (z + 0.5) * size - a[2]
+						var t := clampf((vx * line[0] + vy * line[1] + vz * line[2]) / (length * length), 0.0, 1.0)
+						vx -= line[0] * t
+						vy -= line[1] * t
+						vz -= line[2] * t
+						var w := lerpf(aw, bw, t)
+						var across := sqrt(vx * vx + vz * vz)
+						var wide := maxf(w, size * 0.7)
+						var dx := across / wide
+						var dy := (vy + across * droop) / maxf(w * flat * thick, size * 0.7)
+						var plain := sqrt(dx * dx + dy * dy)
+						if plain < 1.2 and plain + (_hash(x, y, z, tree_seed + 1) - 0.5) * 0.4 < 1.0: # 1.2 is the furthest the random part can reach
+							kind[c] = LEAF
+							owner[c] = branch.id
+		var p: Array = pts[-1].p
+		var tip: int = floori(p[0] / size) - x0 + (floori(p[1] / size) - y0) * row + (floori(p[2] / size) - z0) * layer
+		if kind[tip] != WOOD:
+			kind[tip] = LEAF
+			owner[tip] = branch.id
+
 	if o.age < 70.0:
 		for i in clumps.size():
 			var p: Array = clumps[i].p
@@ -287,9 +436,11 @@ static func _voxel_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Ar
 				var c := x - x0 + (y - y0) * row + (z - z0) * layer
 				if not kind[c]:
 					continue
+				var part := 2 if kind[c] == LEAF else (0 if is_trunk[c] else 1)
 				var shown := PackedInt32Array()
 				for i in 6:
-					if not kind[c + moves[i]]:
+					var next := c + moves[i]
+					if not kind[next] or (full_wood and part < (2 if kind[next] == LEAF else (0 if is_trunk[next] else 1))):
 						shown.append(i)
 				if shown.is_empty():
 					continue
@@ -318,6 +469,8 @@ static func _voxel_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Ar
 					var light := 0.32 + open * 0.4 + (tone[c] - 0.5) * lerpf(0.1, 0.65, rough) + speck * lerpf(0.03, 0.12, rough)
 					color = _pick_color(barks, light)
 				for i in shown:
+					parts.append(part)
+					parts.append(part)
 					var first := verts.size()
 					for q: Vector3i in quads[i]:
 						verts.append(Vector3((x + q.x) * size, (y + q.y) * size, (z + q.z) * size))
@@ -338,7 +491,7 @@ static func _arrays(verts: PackedVector3Array, normals: PackedVector3Array, colo
 	return arrays
 
 
-static func _poly_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Array:
+static func _poly_arrays(tree_seed: int, tree: Dictionary, o: Dictionary, parts: Array) -> Array:
 	var rough: float = o.rough / 100.0
 	var full: float = o.fullness / 100.0
 	var twist: float = o.twist / 100.0
@@ -348,7 +501,9 @@ static func _poly_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Arr
 	var verts := []
 	var normals := []
 	var colors := []
+	var drawing := [0] # the part being drawn, in a list so `face` sees it change
 	var face := func(a: Array, b: Array, c: Array, color: Color) -> void:
+		parts.append(drawing[0])
 		var n := _facing(a, b, c)
 		var normal := Vector3(n[0], n[1], n[2])
 		for p in [a, b, c]:
@@ -370,16 +525,18 @@ static func _poly_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Arr
 		var pts: Array = branch.pts
 		var id: int = branch.id
 		var cut_end: bool = branch.get("cutEnd", false)
+		drawing[0] = 1 if branch.level else 0
 		var last := pts.size() - 1
 		var root: bool = branch.level == 0 and id != 1
+		var skin := leaves if o.get("type", "") == "willow" and id > 5000 and o.state == "alive" else barks
 		var sides := 9 if id == 1 else (4 if branch.level == 2 else 6)
-		var parts := mini(last, 9 if id == 1 else (8 if root else (3 if branch.level == 2 else 5)))
+		var steps := mini(last, 9 if id == 1 else (8 if root else (3 if branch.level == 2 else 5)))
 		var u := []
 		var ring := []
 		var along := 0.0
 		var before := []
-		for i in parts + 1:
-			var k := roundi(float(i * last) / parts)
+		for i in steps + 1:
+			var k := roundi(float(i * last) / steps)
 			var p: Array = pts[k].p
 			var r: float = pts[k].r * (0.4 if root and i == 0 else 1.0)
 			var dir := _unit(_add(pts[mini(k + 1, last)].p, pts[maxi(k - 1, 0)].p, -1.0))
@@ -401,13 +558,13 @@ static func _poly_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Arr
 				if ring:
 					var bark := _hash(tree_seed, id, j, 80 + floori(i / 2.0))
 					var light: float = 0.5 + 0.15 * _facing(ring[j], ring[j2], next[j2])[1] + (bark - 0.5) * lerpf(0.1, 0.65, rough)
-					face.call(ring[j], ring[j2], next[j2], _pick_color(barks, light))
-					face.call(ring[j], next[j2], next[j], _pick_color(barks, light))
-				if i == parts and not cut_end:
-					face.call(next[j], next[j2], _add(p, dir, r), _pick_color(barks, 0.5))
+					face.call(ring[j], ring[j2], next[j2], _pick_color(skin, light))
+					face.call(ring[j], next[j2], next[j], _pick_color(skin, light))
+				if i == steps and not cut_end:
+					face.call(next[j], next[j2], _add(p, dir, r), _pick_color(skin, 0.5))
 				if root and i == 0:
 					face.call(next[j2], next[j], _add(p, dir, -r), _pick_color(barks, 0.5))
-			if i == parts and cut_end:
+			if i == steps and cut_end:
 				cut_face.call(p, next)
 			if i == 0 and branch.get("cutStart", false):
 				var backwards := next.duplicate()
@@ -416,6 +573,7 @@ static func _poly_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Arr
 			ring = next
 			before = p
 
+	drawing[0] = 2
 	var clumps: Array = tree.clumps
 	var low := INF
 	var high := -INF
@@ -433,6 +591,24 @@ static func _poly_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Arr
 		var q: Array = outline[(k + 1) % outline.size()]
 		area += (outline[k][0] * q[1] - q[0] * outline[k][1]) / 2.0
 	var cover := lerpf(0.5, 1.2, full) * sqrt(0.55 / area)
+	var draw_leaf := func(stem: Array, ahead: Array, n: Array, length: float, light_for: Callable) -> void:
+		var side := _unit(_cross(ahead, n))
+		var top := _cross(side, ahead)
+		var edges := []
+		for q in outline:
+			edges.append(_add(_add(stem, side, q[0] * length), ahead, q[1] * length))
+		var middle := _add(_add(stem, side, 0.0 * length), ahead, 0.45 * length)
+		var bulge: float = length * 0.25 * o.leafThick / 100.0
+		var light: float = light_for.call(top)
+		var above := _add(middle, top, bulge)
+		var below := _add(middle, top, -bulge)
+		var top_color := _pick_color(leaves, light)
+		var under_color := _pick_color(leaves, light - 0.06)
+		for k in edges.size():
+			var q2: Array = edges[(k + 1) % edges.size()]
+			face.call(edges[k], q2, above, top_color)
+			face.call(q2, edges[k], below, under_color)
+
 	var ball := _ball()
 	for i in clumps.size():
 		var clump: Dictionary = clumps[i]
@@ -483,24 +659,58 @@ static func _poly_arrays(tree_seed: int, tree: Dictionary, o: Dictionary) -> Arr
 			var slope := _unit(_add(hang, n, -_dot(hang, n)))
 			var lift: float = lerpf(0.1, 0.5, _hash(tree_seed, i, j, 122)) * (1.0 - 0.6 * maxf(0.0, n[1]))
 			var ahead := _add(_add([0.0, 0.0, 0.0], slope, cos(lift)), n, sin(lift))
-			var side := _unit(_cross(ahead, n))
-			var top := _cross(side, ahead)
 			var length := size * lerpf(0.8, 1.2, _hash(tree_seed, i, j, 123))
 			var stem := _add(_add(p, n, 0.12 * length), ahead, -0.3 * length)
-			var edges := []
-			for q in outline:
-				edges.append(_add(_add(stem, side, q[0] * length), ahead, q[1] * length))
-			var middle := _add(_add(stem, side, 0.0 * length), ahead, 0.45 * length)
-			var bulge: float = length * 0.25 * o.leafThick / 100.0
-			var light: float = light_at.call(p, top) + 0.05 + (_hash(tree_seed, i, j, 124) - 0.5) * 0.16
-			var above := _add(middle, top, bulge)
-			var below := _add(middle, top, -bulge)
-			var top_color := _pick_color(leaves, light)
-			var under_color := _pick_color(leaves, light - 0.06)
-			for k in edges.size():
-				var q2: Array = edges[(k + 1) % edges.size()]
-				face.call(edges[k], q2, above, top_color)
-				face.call(q2, edges[k], below, under_color)
+			draw_leaf.call(stem, ahead, n, length, func(top: Array) -> float: return light_at.call(p, top) + 0.05 + (_hash(tree_seed, i, j, 124) - 0.5) * 0.16)
+
+	var style: Dictionary = LEAFY.get(o.get("type", ""), {})
+	var tree_top: float = tree.branches[0].pts[-1].p[1]
+	for branch in _leafy_of(tree, o):
+		var id: int = branch.id
+		var pts: Array = branch.pts
+		var last := pts.size() - 1
+		var is_round: bool = style.get("round", false) or id == 2
+		var length := 0.0
+		for k in range(1, pts.size()):
+			length += _len(_add(pts[k].p, pts[k - 1].p, -1.0))
+		var shift := (_hash(tree_seed, id, 1, 100) - 0.5) * 0.14
+		var light_at := func(p: Array, n: Array, s: float) -> float:
+			return 0.1 + 0.17 * (n[1] + 1.0) + 0.15 * p[1] / tree_top + 0.2 * s + shift
+		var spot := func(s: float) -> Dictionary:
+			var k := mini(last - 1, floori(s * last))
+			var t := s * last - k
+			var line := _add(pts[k + 1].p, pts[k].p, -1.0)
+			var dir := _unit(line)
+			var side := _unit(_cross(dir, ([1.0, 0.0, 0.0] if absf(dir[0]) < 0.9 else [0.0, 0.0, 1.0]) if is_round else [0.0, 1.0, 0.0]))
+			return {"p": _add(pts[k].p, line, t), "w": lerpf(pts[k].w, pts[k + 1].w, t), "dir": dir, "side": side, "up": _cross(side, dir)}
+
+		if CONIFERS.has(o.get("type", "")) and not is_round:
+			var before := {}
+			for i in 6:
+				var here: Dictionary = spot.call(i / 5.0)
+				var now := {"p": _add(here.p, here.up, 0.06)}
+				now.left = _add(_add(here.p, here.side, -1.0 * here.w * 0.85), here.up, -here.w * 0.3)
+				now.right = _add(_add(here.p, here.side, here.w * 0.85), here.up, -here.w * 0.3)
+				if before:
+					for quad in [[before.p, before.right, now.right, now.p, 0.12], [before.left, before.p, now.p, now.left, 0.12],
+							[now.p, now.right, before.right, before.p, -0.05], [now.left, now.p, before.p, before.left, -0.05]]:
+						var color := _pick_color(leaves, light_at.call(here.p, _facing(quad[0], quad[1], quad[2]), i / 5.0) - quad[4])
+						face.call(quad[0], quad[1], quad[2], color)
+						face.call(quad[0], quad[2], quad[3], color)
+				before = now
+
+		var count := maxi(16 if id == 2 else 3, roundi(length / (o.leafSize / 100.0 * tree.leafScale * style.every * lerpf(1.3, 0.7, full))))
+		var sides := 1 if is_round else 2
+		for j in count * sides:
+			var s := (floori(float(j) / sides) + 0.5) / count
+			var here: Dictionary = spot.call(s)
+			if here.w < 0.01:
+				continue
+			var a := j * 2.39996 if is_round else j % 2 * PI
+			var outward := _add(_add([0.0, 0.0, 0.0], here.side, cos(a)), here.up, sin(a))
+			var ahead := _unit(_add(_add(_add([0.0, 0.0, 0.0], outward, style.out), here.dir, style.along * lerpf(0.8, 1.2, _hash(tree_seed, id, j, 120))), [0.0, -1.0, 0.0], style.down + (_hash(tree_seed, id, j, 121) - 0.5) * 0.3))
+			draw_leaf.call(here.p, ahead, outward if is_round else here.up, here.w * lerpf(0.8, 1.2, _hash(tree_seed, id, j, 122)),
+				func(top: Array) -> float: return light_at.call(here.p, top, s) + 0.05 + (_hash(tree_seed, id, j, 123) - 0.5) * 0.16)
 
 	var index := PackedInt32Array()
 	for k in range(0, verts.size(), 3):
@@ -591,9 +801,13 @@ static func _grow_tree(tree_seed: int, o: Dictionary) -> Dictionary:
 	var twist: float = o.twist / 100.0
 	var spread: float = o.roots / 100.0
 	var base: float = height * o.bare / 100.0
-	var top := height * 0.9
+	var type: String = o.get("type", "")
+	var conifer: Dictionary = CONIFERS.get(type, {})
+	var palm := type == "palm"
+	var leaf_size: float = o.leafSize / 50.0
 	var half: float = o.width / 2.0
 	var r0: float = o.thickness / 2.0
+	var top := maxf(height * 0.6, height - half * 0.4) if palm else height * (0.97 if conifer else 0.9)
 	var puff := 0.19 * minf(o.width, (height - base) * 1.2)
 	var puff_at := func(u: float) -> float: return puff * lerpf(0.5, 1.0, _crown(shape, u))
 	var lean_dir: float = rnd.call(1, 0) * TAU
@@ -606,7 +820,7 @@ static func _grow_tree(tree_seed: int, o: Dictionary) -> Dictionary:
 		return [cos(lean_dir) * lean + cos(a) * coil, t * top, sin(lean_dir) * lean + sin(a) * coil]
 	var fork := base / top
 	var trunk_r := func(t: float) -> float:
-		return r0 * (1.0 - 0.08 * t / fork if t < fork else lerpf(0.92, 0.25, (t - fork) / (1.0 - fork))) + r0 * 0.4 * spread * exp(-t * top / r0)
+		return r0 * (lerpf(1.0, 0.7, t) if palm else (1.0 - 0.08 * t / fork if t < fork else lerpf(0.92, 0.25, (t - fork) / (1.0 - fork)))) + r0 * 0.4 * spread * exp(-t * top / r0)
 
 	var edge := func(u: float, a: float) -> Array:
 		var y := lerpf(base + puff * 0.9, height - puff * 0.85, u)
@@ -616,7 +830,7 @@ static func _grow_tree(tree_seed: int, o: Dictionary) -> Dictionary:
 		return [c[0] + cos(a) * out, y, c[2] + sin(a) * out]
 
 	var starts := []
-	var grow := func(id: int, level: int, from: Array, to: Array, first: Array, r: float, u: float, on: int, at: int) -> void: # 0 means it isn't on a branch
+	var grow := func(id: int, level: int, from: Array, to: Array, first: Array, r: float, u: float, on: int, at: int, leafy: float) -> void: # on = 0 means it isn't on a branch
 		var length := _len(_add(to, from, -1.0))
 		var n := maxi(3, roundi(length / 0.25))
 		var mid := _add(from, first, length * 0.45)
@@ -627,9 +841,10 @@ static func _grow_tree(tree_seed: int, o: Dictionary) -> Dictionary:
 			var p := [0.0, 0.0, 0.0]
 			for k in 3:
 				p[k] = pow(1.0 - s, 2.0) * from[k] + 2.0 * s * (1.0 - s) * mid[k] + s * s * to[k] + (_noise(s * 3.0, id, k, tree_seed) - 0.5) * sway
-			pts.append({"p": p, "r": r * lerpf(1.0, 0.4, s)})
+			pts.append({"p": p, "r": r * lerpf(1.0, 0.4, s), "w": leafy * (s / 0.2 if s < 0.2 else lerpf(1.0, 0.4, (s - 0.2) / 0.8))})
 		branches.append({"id": id, "level": level, "pts": pts, "on": on, "at": at})
-		clumps.append({"on": id, "p": to, "r": puff_at.call(u) * lerpf(0.75, 1.2, rnd.call(id, 8))})
+		if not leafy:
+			clumps.append({"on": id, "p": to, "r": puff_at.call(u) * lerpf(0.75, 1.2, rnd.call(id, 8))})
 		if level == 1:
 			for i in range(1, pts.size()):
 				starts.append({"p": pts[i].p, "r": pts[i].r, "d": _unit(_add(pts[i].p, pts[i - 1].p, -1.0)), "on": id, "at": i})
@@ -640,8 +855,11 @@ static func _grow_tree(tree_seed: int, o: Dictionary) -> Dictionary:
 	branches.append({"id": 1, "level": 0, "pts": trunk, "on": 0, "at": 0})
 	var end: Dictionary = trunk[24]
 	var tip: float = puff_at.call(1.0)
-	clumps.append({"on": 1, "p": end.p, "r": tip * 1.2})
-	grow.call(2, 2, end.p, [end.p[0], height - tip * 0.85, end.p[2]], [0.0, 1.0, 0.0], end.r, 1.0, 0, 0)
+	if conifer:
+		grow.call(2, 2, end.p, [end.p[0], height, end.p[2]], [0.0, 1.0, 0.0], end.r, 1.0, 0, 0, 0.5 * leaf_size)
+	elif not palm:
+		clumps.append({"on": 1, "p": end.p, "r": tip * 1.2})
+		grow.call(2, 2, end.p, [end.p[0], height - tip * 0.85, end.p[2]], [0.0, 1.0, 0.0], end.r, 1.0, 0, 0, 0.0)
 	for q in trunk:
 		if q.p[1] > base:
 			starts.append({"p": q.p, "r": q.r, "d": [0.0, 1.0, 0.0], "on": 0, "at": 0})
@@ -658,6 +876,31 @@ static func _grow_tree(tree_seed: int, o: Dictionary) -> Dictionary:
 			pts.append({"p": [cos(turn) * out, r0 * lerpf(1.0, 2.4, spread) * pow(1.0 - s, 3.0) - r0 * 0.3 * s * s, sin(turn) * out], "r": r0 * lerpf(0.6, 0.28, s)})
 		branches.append({"id": id, "level": 0, "pts": pts, "on": 0, "at": 0})
 
+	if palm:
+		var count := int(o.branches) * 2
+		for i in range(1, count + 1):
+			var id := 100 + i
+			var e := (i - 0.5) / count
+			var a: float = rnd.call(1, 3) * TAU + i * 2.39996 + (rnd.call(id, 0) - 0.5) * 0.4
+			var long: float = half * lerpf(0.85, 1.15, rnd.call(id, 1))
+			var out := long * lerpf(0.45, 0.95, sqrt(e))
+			var to := _add(end.p, [cos(a) * out, long * lerpf(0.6, -0.65, e), sin(a) * out])
+			grow.call(id, 1, end.p, to, _unit([cos(a), lerpf(1.6, 0.5, e), sin(a)]), minf(0.08, end.r * 0.4), 1.0, 0, 0, long * 0.32 * leaf_size)
+		return {"branches": branches, "clumps": clumps, "leafScale": 1.0}
+	if conifer:
+		var layers := maxi(3, roundi((height - base) / conifer.gap * lerpf(0.7, 1.3, o.fullness / 100.0)))
+		for k in layers:
+			for j in int(o.branches):
+				var id := 100 + k * 20 + j
+				var u := clampf((k + (rnd.call(id, 0) - 0.5) * 0.5) / (layers - 1), 0.0, 1.0)
+				var y := lerpf(base, top * 0.98, u)
+				var a: float = rnd.call(1, 3) * TAU + k * 2.39996 + TAU * (j + (rnd.call(id, 1) - 0.5) * 0.5) / o.branches
+				var start: Array = trunk_at.call(y / top)
+				var out := maxf(0.2, half * _crown(shape, u) * lerpf(0.75, 1.1, rnd.call(id, 2)))
+				var to := [start[0] + cos(a) * out, maxf(0.15, y + out * (conifer.rise + 0.3 * (u - 0.5))), start[2] + sin(a) * out]
+				grow.call(id, 1, start, to, _unit([cos(a), 0.15, sin(a)]), minf(trunk_r.call(y / top) * 0.4, 0.02 + out * 0.015), u, 0, 0, (0.25 + out * conifer.wide) * leaf_size)
+		return {"branches": branches, "clumps": clumps, "leafScale": 1.0}
+
 	for i in range(1, int(o.branches) + 1):
 		var id := 100 + i
 		var u := lerpf(0.1, 0.85, fmod(rnd.call(1, 2) + i * 0.5698, 1.0))
@@ -667,7 +910,7 @@ static func _grow_tree(tree_seed: int, o: Dictionary) -> Dictionary:
 		var y := clampf(to[1] - run * lerpf(0.4, 0.9, rnd.call(id, 0)), base * 0.85, top * 0.9)
 		var start: Array = trunk_at.call(y / top)
 		var first := _unit(_add(_unit(_add(to, start, -1.0)), [cos(a), lerpf(0.0, 0.8, rnd.call(id, 1)), sin(a)], 0.7))
-		grow.call(id, 1, start, to, first, trunk_r.call(y / top) * 0.6, u, 0, 0)
+		grow.call(id, 1, start, to, first, trunk_r.call(y / top) * 0.6, u, 0, 0, 0.0)
 	var twigs: float = half * (height - base) / pow(puff, 2.0) * lerpf(0.5, 3.0, o.fullness / 100.0)
 	for i in range(1, floori(twigs) + 1):
 		var id := 1000 + i
@@ -684,12 +927,28 @@ static func _grow_tree(tree_seed: int, o: Dictionary) -> Dictionary:
 			if cost < lowest:
 				lowest = cost
 				q = next
-		grow.call(id, 2, q.p, to, _unit(_add(q.d, _unit(_add(to, q.p, -1.0)))), q.r * 0.6, u, q.on, q.at)
+		grow.call(id, 2, q.p, to, _unit(_add(q.d, _unit(_add(to, q.p, -1.0)))), q.r * 0.6, u, q.on, q.at, 0.0)
+	var strands: float = half * 18.0 * lerpf(0.6, 1.4, o.fullness / 100.0) if type == "willow" else 0.0
+	for i in range(1, floori(strands) + 1):
+		var id := 5000 + i
+		var u := lerpf(0.15, 0.8, fmod(rnd.call(3, 2) + i * 0.5698, 1.0))
+		var a := TAU * fmod(rnd.call(3, 3) + i * 0.7549, 1.0)
+		var over: Array = edge.call(u, a)
+		var q: Dictionary
+		var nearest := INF
+		for next in starts:
+			var far := _len(_add(over, next.p, -1.0))
+			if next.on and far < nearest:
+				nearest = far
+				q = next
+		var to := [over[0] + cos(a) * 0.4, maxf(0.3, over[1] * lerpf(0.12, 0.55, rnd.call(id, 0))), over[2] + sin(a) * 0.4]
+		grow.call(id, 2, q.p, to, _unit(_add(_add(over, q.p, -1.0), [cos(a) * 0.5, 0.6, sin(a) * 0.5])), minf(q.r * 0.5, 0.03), u, q.on, q.at, 0.6 * leaf_size)
 	return {"branches": branches, "clumps": clumps, "leafScale": 1.0}
 
 
 static func _age_tree(tree_seed: int, tree: Dictionary, o: Dictionary) -> Dictionary:
 	var age: float = o.age
+	var type: String = o.get("type", "")
 	if age == 70.0:
 		return tree
 	var young := minf(1.0, age / 70.0)
@@ -707,18 +966,21 @@ static func _age_tree(tree_seed: int, tree: Dictionary, o: Dictionary) -> Dictio
 		var born := 0.0
 		if id > 2 and level == 0:
 			born = 0.15
+		elif level == 1 and CONIFERS.has(type):
+			born = -0.1
 		elif level == 1:
 			born = lerpf(0.1, 0.4, first[1] / top) + late * 0.1
 		elif id > 2:
 			born = maxf(aged[branch.on].born + 0.1 if has_parent else 0.0, lerpf(0.3, 0.75, late))
-		var grown := 1.0 if id <= 2 else clampf((young - born) / (1.0 - born), 0.0, 1.0)
+		var grown := 1.0 if id <= 2 or (type == "palm" and level == 1) else clampf((young - born) / (1.0 - born), 0.0, 1.0)
 		if not grown or (branch.on and not has_parent):
 			continue
 		var start: Array = aged[branch.on].pts[branch.at].p if has_parent else _add([0.0, 0.0, 0.0], first, size)
 		var reach := size * sqrt(grown)
+		var leafy := 0.0 if type != "palm" and _hash(tree_seed, id, 21, 0) < old * 0.55 else size * lerpf(1.6, 1.0, young) * lerpf(0.5, 1.0, grown)
 		var pts := []
 		for q in branch.pts:
-			pts.append({"p": _add(start, _add(q.p, first, -1.0), reach), "r": q.r * wide * lerpf(0.6, 1.0, grown)})
+			pts.append({"p": _add(start, _add(q.p, first, -1.0), reach), "r": q.r * wide * lerpf(0.6, 1.0, grown), "w": q.get("w", 0.0) * leafy})
 		aged[id] = {"id": id, "level": level, "on": branch.on, "at": branch.at, "born": born, "grown": grown, "pts": pts}
 	var least: float = o.block / 100.0 * 0.8 if o.style == "voxel" and young < 1.0 else 0.0
 	var clumps := []
@@ -801,6 +1063,13 @@ static func _between(pts: Array, low: float, high: float) -> Array:
 				var t: float = (height - p[1]) / (next.p[1] - p[1])
 				out.append({"p": _add(p, _add(next.p, p, -1.0), t), "r": lerpf(pts[i].r, next.r, t)})
 	return out
+
+
+# The branches with leaves all along them. Only living trees have any.
+static func _leafy_of(tree: Dictionary, o: Dictionary) -> Array:
+	if o.state != "alive":
+		return []
+	return tree.branches.filter(func(b: Dictionary) -> bool: return b.pts.any(func(q: Dictionary) -> bool: return q.get("w", 0.0) > 0.0))
 
 
 static func _cuts_of(branch: Dictionary) -> Array:
